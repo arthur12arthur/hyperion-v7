@@ -115,7 +115,7 @@ consensus_external:
   
   # Gemini Search
   gemini_search:
-    model: "gemini-2.0-flash-exp"
+    model: "gemini-2.5-flash"
     max_sources: 7
     timeout_seconds: 45
 
