@@ -26,38 +26,20 @@ class GeminiExtractor:
         if not api_key:
             raise ValueError("GEMINI_API_KEY manquante dans .env")
 
-        # Nouveau client unifié
         self.client = genai.Client(api_key=api_key)
-
-        # Modèle Vision
         self.model_name = config.get('gemini.model_vision', 'gemini-2.5-flash')
 
-        # Configuration génération — on retire response_mime_type pour
-        # laisser Gemini retourner du texte libre, plus stable avec les PDF
         self.generation_config = types.GenerateContentConfig(
             temperature=config.get('gemini.extraction.temperature', 0.1),
             max_output_tokens=config.get('gemini.extraction.max_output_tokens', 8000),
             safety_settings=[
-                types.SafetySetting(
-                    category='HARM_CATEGORY_HATE_SPEECH',
-                    threshold='BLOCK_NONE'
-                ),
-                types.SafetySetting(
-                    category='HARM_CATEGORY_HARASSMENT',
-                    threshold='BLOCK_NONE'
-                ),
-                types.SafetySetting(
-                    category='HARM_CATEGORY_SEXUALLY_EXPLICIT',
-                    threshold='BLOCK_NONE'
-                ),
-                types.SafetySetting(
-                    category='HARM_CATEGORY_DANGEROUS_CONTENT',
-                    threshold='BLOCK_NONE'
-                ),
+                types.SafetySetting(category='HARM_CATEGORY_HATE_SPEECH', threshold='BLOCK_NONE'),
+                types.SafetySetting(category='HARM_CATEGORY_HARASSMENT', threshold='BLOCK_NONE'),
+                types.SafetySetting(category='HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold='BLOCK_NONE'),
+                types.SafetySetting(category='HARM_CATEGORY_DANGEROUS_CONTENT', threshold='BLOCK_NONE'),
             ]
         )
 
-        # Rate limiting
         self.requests_per_minute = config.get('gemini.rate_limit.requests_per_minute', 10)
         self.retry_after = config.get('gemini.rate_limit.retry_after_seconds', 5)
         self.last_request_time = 0
@@ -80,10 +62,8 @@ class GeminiExtractor:
         uploaded_file = None
 
         try:
-            # Rate limiting
             self._rate_limit()
 
-            # Upload PDF
             log_processing("Upload PDF vers Gemini...")
             with open(pdf_path, "rb") as f:
                 uploaded_file = self.client.files.upload(
@@ -91,7 +71,6 @@ class GeminiExtractor:
                     config=types.UploadFileConfig(mime_type="application/pdf")
                 )
 
-            # Attendre traitement
             while uploaded_file.state.name == "PROCESSING":
                 time.sleep(1)
                 uploaded_file = self.client.files.get(name=uploaded_file.name)
@@ -102,10 +81,8 @@ class GeminiExtractor:
 
             log_success("✅ PDF uploadé et traité")
 
-            # Générer prompt
             prompt = self._build_extraction_prompt()
 
-            # Appel API
             log_processing("Extraction par IA en cours...")
             response = self.client.models.generate_content(
                 model=self.model_name,
@@ -113,10 +90,8 @@ class GeminiExtractor:
                 config=self.generation_config
             )
 
-            # Parser réponse JSON
             data = self._parse_response(response)
 
-            # Valider données
             if self._validate_extracted_data(data):
                 log_success("✅ Données extraites et validées")
                 return data
@@ -129,7 +104,6 @@ class GeminiExtractor:
             return None
 
         finally:
-            # Nettoyer fichier uploadé dans tous les cas
             if uploaded_file:
                 try:
                     self.client.files.delete(name=uploaded_file.name)
@@ -137,13 +111,6 @@ class GeminiExtractor:
                     pass
 
     def _build_extraction_prompt(self) -> str:
-        """
-        Construit le prompt d'extraction JSON
-
-        Returns:
-            Prompt structuré
-        """
-
         prompt = """
 Tu es un expert en extraction de données hippiques depuis des programmes PMU/LONAB.
 
@@ -211,21 +178,18 @@ Analyse ce document PDF et extrait TOUTES les informations de la course principa
 
 Extrait maintenant les données et retourne UNIQUEMENT le JSON.
 """
-
         return prompt
 
     def _parse_response(self, response) -> Optional[Dict[str, Any]]:
         """
         Parse la réponse Gemini en JSON avec nettoyage renforcé (5 tentatives)
-
-        Args:
-            response: Réponse Gemini
-
-        Returns:
-            Dict données ou None si toutes les tentatives échouent
+        + logging diagnostic complet
         """
         try:
             text = response.text.strip()
+
+            # ── DIAGNOSTIC : afficher la réponse brute ──────────────────
+            logger.info(f"🔍 Réponse brute Gemini (1000 chars) :\n{text[:1000]}")
 
             # Nettoyer blocs markdown
             if text.startswith('```json'):
@@ -239,41 +203,41 @@ Extrait maintenant les données et retourne UNIQUEMENT le JSON.
             # Tentative 1 : JSON direct
             try:
                 return json.loads(text)
-            except json.JSONDecodeError:
-                pass
+            except json.JSONDecodeError as e:
+                logger.info(f"🔍 Tentative 1 échouée : {e}")
 
             # Tentative 2 : Supprimer commentaires // et /* */
             text_clean = re.sub(r'//[^\n]*', '', text)
             text_clean = re.sub(r'/\*.*?\*/', '', text_clean, flags=re.DOTALL)
             try:
                 return json.loads(text_clean)
-            except json.JSONDecodeError:
-                pass
+            except json.JSONDecodeError as e:
+                logger.info(f"🔍 Tentative 2 échouée : {e}")
 
             # Tentative 3 : Supprimer virgules trailing avant } ou ]
             text_clean = re.sub(r',\s*([}\]])', r'\1', text_clean)
             try:
                 return json.loads(text_clean)
-            except json.JSONDecodeError:
-                pass
+            except json.JSONDecodeError as e:
+                logger.info(f"🔍 Tentative 3 échouée : {e}")
 
             # Tentative 4 : Extraire premier bloc JSON valide {...}
             match = re.search(r'\{.*\}', text_clean, re.DOTALL)
             if match:
                 try:
                     return json.loads(match.group())
-                except json.JSONDecodeError:
-                    pass
+                except json.JSONDecodeError as e:
+                    logger.info(f"🔍 Tentative 4 échouée : {e}")
 
-            # Tentative 5 : json5 comme filet de sécurité (tolère JSON non strict)
+            # Tentative 5 : json5 comme filet de sécurité
             try:
                 import json5
                 return json5.loads(text)
-            except (ImportError, Exception):
-                pass
+            except (ImportError, Exception) as e:
+                logger.info(f"🔍 Tentative 5 échouée : {e}")
 
             log_error("❌ Erreur parsing JSON : toutes les tentatives ont échoué")
-            logger.debug(f"Réponse brute (500 chars) : {response.text[:500]}")
+            logger.info(f"🔍 Texte nettoyé final (1000 chars) :\n{text_clean[:1000]}")
             return None
 
         except Exception as e:
@@ -340,7 +304,6 @@ Extrait maintenant les données et retourne UNIQUEMENT le JSON.
         """Applique rate limiting"""
         now = time.time()
         elapsed = now - self.last_request_time
-
         min_interval = 60.0 / self.requests_per_minute
 
         if elapsed < min_interval:
@@ -401,7 +364,6 @@ Extrait maintenant les données et retourne UNIQUEMENT le JSON.
         Returns:
             Données extraites ou None
         """
-
         for attempt in range(1, max_retries + 1):
             logger.info(f"🔄 Tentative extraction {attempt}/{max_retries}")
 
