@@ -1,1 +1,5 @@
-"""Module Telegram - Notifications - Hyperion V7"""
+"""Hyperion V7 - Module Telegram"""
+from .bot import TelegramBot
+from .report_generator import ReportGenerator
+
+__all__ = ['TelegramBot', 'ReportGenerator']
