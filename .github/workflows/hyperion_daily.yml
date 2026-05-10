@@ -10,14 +10,6 @@ on:
         description: 'Date YYYY-MM-DD (vide = aujourd hui)'
         required: false
         default: ''
-      test_mode:
-        description: 'Mode test (sans Telegram) ?'
-        required: false
-        default: 'false'
-        type: choice
-        options:
-          - 'false'
-          - 'true'
 
 jobs:
   analyse-lonab:
@@ -29,32 +21,34 @@ jobs:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       PYTHONPATH: ${{ github.workspace }}
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
       - name: Setup Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
           cache: 'pip'
+
       - name: Installer dependances
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install -e .
+
       - name: Creer dossiers
         run: mkdir -p data/cache outputs logs
+
       - name: Lancer Hyperion V7
         run: |
-          DATE_ARG=""
+          ARGS=""
           if [ -n "${{ github.event.inputs.date }}" ]; then
-            DATE_ARG="--date ${{ github.event.inputs.date }}"
+            ARGS="--date ${{ github.event.inputs.date }}"
           fi
-          TEST_ARG=""
-          if [ "${{ github.event.inputs.test_mode }}" = "true" ]; then
-            TEST_ARG="--test"
-          fi
-          python main.py $DATE_ARG $TEST_ARG
+          python main.py $ARGS
+
       - name: Upload resultats
         if: always()
         uses: actions/upload-artifact@v4
