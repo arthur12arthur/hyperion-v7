@@ -29,9 +29,10 @@ class GeminiExtractor:
         self.client = genai.Client(api_key=api_key)
         self.model_name = config.get('gemini.model_vision', 'gemini-2.5-flash')
 
+        # max_output_tokens augmenté à 16000 pour supporter 20+ partants
         self.generation_config = types.GenerateContentConfig(
             temperature=config.get('gemini.extraction.temperature', 0.1),
-            max_output_tokens=config.get('gemini.extraction.max_output_tokens', 8000),
+            max_output_tokens=16000,
             safety_settings=[
                 types.SafetySetting(category='HARM_CATEGORY_HATE_SPEECH', threshold='BLOCK_NONE'),
                 types.SafetySetting(category='HARM_CATEGORY_HARASSMENT', threshold='BLOCK_NONE'),
@@ -126,6 +127,7 @@ Analyse ce document PDF et extrait TOUTES les informations de la course principa
 6. La forme est une chaîne (ex: "1p2p3p4a5p") où p=place, a=arrêté, D=disqualifié, T=tombé
 7. Les gains sont en FCFA (Francs CFA)
 8. Extrais TOUS les partants, même si plus de 20
+9. Ne tronque JAMAIS le JSON — le tableau partants doit être complet jusqu'au dernier partant
 
 **STRUCTURE JSON ATTENDUE :**
 
@@ -175,6 +177,7 @@ Analyse ce document PDF et extrait TOUTES les informations de la course principa
 - Tous les numéros doivent être uniques et séquentiels
 - Si un champ n'existe pas dans le PDF, mets `null`
 - JSON STRICTEMENT VALIDE : pas de commentaires, pas de virgules en trop
+- JSON COMPLET : ne t'arrête pas avant le dernier partant et la fermeture des accolades
 
 Extrait maintenant les données et retourne UNIQUEMENT le JSON.
 """
@@ -182,14 +185,13 @@ Extrait maintenant les données et retourne UNIQUEMENT le JSON.
 
     def _parse_response(self, response) -> Optional[Dict[str, Any]]:
         """
-        Parse la réponse Gemini en JSON avec nettoyage renforcé (5 tentatives)
-        + logging diagnostic complet
+        Parse la réponse Gemini en JSON avec nettoyage renforcé (6 tentatives)
+        + logging diagnostic + réparation JSON tronqué
         """
         try:
             text = response.text.strip()
 
-            # ── DIAGNOSTIC : afficher la réponse brute ──────────────────
-            logger.info(f"🔍 Réponse brute Gemini (1000 chars) :\n{text[:1000]}")
+            logger.info(f"🔍 Réponse brute Gemini ({len(text)} chars total)")
 
             # Nettoyer blocs markdown
             if text.startswith('```json'):
@@ -221,27 +223,85 @@ Extrait maintenant les données et retourne UNIQUEMENT le JSON.
             except json.JSONDecodeError as e:
                 logger.info(f"🔍 Tentative 3 échouée : {e}")
 
-            # Tentative 4 : Extraire premier bloc JSON valide {...}
+            # Tentative 4 : Réparer JSON tronqué
+            # Ferme les chaînes, tableaux et objets ouverts
+            repaired = self._repair_truncated_json(text_clean)
+            if repaired:
+                try:
+                    return json.loads(repaired)
+                except json.JSONDecodeError as e:
+                    logger.info(f"🔍 Tentative 4 (réparation) échouée : {e}")
+
+            # Tentative 5 : Extraire premier bloc JSON valide {...}
             match = re.search(r'\{.*\}', text_clean, re.DOTALL)
             if match:
                 try:
                     return json.loads(match.group())
                 except json.JSONDecodeError as e:
-                    logger.info(f"🔍 Tentative 4 échouée : {e}")
+                    logger.info(f"🔍 Tentative 5 échouée : {e}")
 
-            # Tentative 5 : json5 comme filet de sécurité
+            # Tentative 6 : json5 comme filet de sécurité
             try:
                 import json5
                 return json5.loads(text)
             except (ImportError, Exception) as e:
-                logger.info(f"🔍 Tentative 5 échouée : {e}")
+                logger.info(f"🔍 Tentative 6 échouée : {e}")
 
             log_error("❌ Erreur parsing JSON : toutes les tentatives ont échoué")
-            logger.info(f"🔍 Texte nettoyé final (1000 chars) :\n{text_clean[:1000]}")
+            logger.info(f"🔍 Début réponse : {text[:300]}")
+            logger.info(f"🔍 Fin réponse : {text[-300:]}")
             return None
 
         except Exception as e:
             log_error(f"❌ Erreur inattendue parsing : {e}")
+            return None
+
+    def _repair_truncated_json(self, text: str) -> Optional[str]:
+        """
+        Tente de réparer un JSON tronqué en fermant les structures ouvertes.
+        Supprime le dernier objet incomplet et ferme proprement.
+
+        Args:
+            text: JSON potentiellement tronqué
+
+        Returns:
+            JSON réparé ou None si impossible
+        """
+        try:
+            # Trouver la dernière virgule suivie d'un objet incomplet
+            # Supprimer tout ce qui suit la dernière accolade/crochet fermant complet
+            # Stratégie : reculer caractère par caractère jusqu'à trouver un JSON valide
+
+            # Retirer le dernier objet partiel : chercher le dernier },  ou }]
+            # On cherche la dernière occurrence de },\n ou }  suivie d'éléments incomplets
+            candidates = []
+
+            # Chercher toutes les positions de fermeture d'objet }
+            for i in range(len(text) - 1, 0, -1):
+                if text[i] == '}':
+                    candidate = text[:i+1]
+                    # Compter les accolades/crochets pour estimer si on peut fermer
+                    open_braces   = candidate.count('{') - candidate.count('}')
+                    open_brackets = candidate.count('[') - candidate.count(']')
+
+                    if open_braces == 1 and open_brackets == 1:
+                        # Il manque juste ]} pour fermer le tableau partants et l'objet racine
+                        repaired = candidate + '\n  ]\n}'
+                        # Nettoyer virgule trailing avant la fermeture
+                        repaired = re.sub(r',\s*(\])', r'\1', repaired)
+                        candidates.append(repaired)
+                        break
+                    elif open_braces == 0 and open_brackets == 0:
+                        candidates.append(candidate)
+                        break
+
+            if candidates:
+                return candidates[0]
+
+            return None
+
+        except Exception as e:
+            logger.debug(f"Réparation JSON échouée : {e}")
             return None
 
     def _validate_extracted_data(self, data: Optional[Dict[str, Any]]) -> bool:
