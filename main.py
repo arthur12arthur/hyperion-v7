@@ -40,7 +40,7 @@ try:
     from src.scraper.gemini_extractor import GeminiExtractor
 except ImportError as e:
     print(f"[FATAL] GeminiExtractor manquant : {e}", file=sys.stderr)
-    print("[FATAL] Vérifiez que 'google-generativeai' est dans requirements.txt", file=sys.stderr)
+    print("[FATAL] Vérifiez que 'google-genai' est dans requirements.txt", file=sys.stderr)
     sys.exit(3)
 
 # ─────────────────────────────────────────────
