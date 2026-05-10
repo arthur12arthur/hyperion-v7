@@ -93,7 +93,10 @@ class ExternalConsensusBuilder:
     ) -> str:
         """Construit requête recherche"""
 
-        nom_simple = nom_course.split('-')[0].strip() if '-' in nom_course else nom_course
+        # Prendre la partie après le dernier tiret (ex: "4+1 DU ... - SUPER HANDICAP" → "SUPER HANDICAP")
+        nom_simple = nom_course.split('-')[-1].strip() if '-' in nom_course else nom_course
+        # Limiter à 5 mots pour une requête propre
+        nom_simple = ' '.join(nom_simple.split()[:5])
 
         try:
             date_obj = datetime.strptime(date, '%Y-%m-%d')
@@ -204,6 +207,11 @@ Effectue la recherche et retourne le JSON.
                     text = text[start:end + 1]
 
             text = text.strip()
+
+            # Vérification : le texte contient-il un JSON ?
+            if not text or ('{' not in text and '[' not in text):
+                log_warning("⚠️ Réponse externe sans JSON — aucune source disponible")
+                return []
 
             data    = json.loads(text)
             sources = data.get('sources', [])
