@@ -5,6 +5,7 @@ Scraping pronostics sites experts via Gemini Search
 
 from typing import List, Dict, Any, Optional
 import json
+import re
 import time
 import numpy as np
 from datetime import datetime
@@ -183,19 +184,28 @@ Effectue la recherche et retourne le JSON.
         return prompt
 
     def _parse_search_results(self, response_text: str) -> List[Dict[str, Any]]:
-        """Parse réponse Gemini en liste sources"""
+        """Parse réponse Gemini en liste sources (avec nettoyage robuste)"""
 
         try:
             text = response_text.strip()
-            if text.startswith('```json'):
-                text = text[7:]
-            if text.startswith('```'):
-                text = text[3:]
-            if text.endswith('```'):
-                text = text[:-3]
+
+            # 1. Supprimer les caractères de contrôle illégaux (hors \t \n \r)
+            text = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', '', text)
+
+            # 2. Extraire le bloc JSON (avec ou sans backticks)
+            json_match = re.search(r'```(?:json)?\s*(\{.*?\}|\[.*?\])\s*```', text, re.DOTALL)
+            if json_match:
+                text = json_match.group(1)
+            else:
+                # Fallback : extraire entre le premier { et le dernier }
+                start = text.find('{')
+                end   = text.rfind('}')
+                if start != -1 and end != -1 and start < end:
+                    text = text[start:end + 1]
+
             text = text.strip()
 
-            data   = json.loads(text)
+            data    = json.loads(text)
             sources = data.get('sources', [])
 
             sources_valid = []
