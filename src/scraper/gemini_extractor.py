@@ -101,6 +101,11 @@ class GeminiExtractor:
                 return None
 
         except Exception as e:
+            err_str = str(e)
+            # Re-lever les erreurs 429 pour que extract_with_fallback
+            # puisse extraire le délai et attendre correctement
+            if '429' in err_str or 'RESOURCE_EXHAUSTED' in err_str:
+                raise
             log_error(f"❌ Erreur extraction Gemini : {e}")
             return None
 
@@ -224,7 +229,6 @@ Extrait maintenant les données et retourne UNIQUEMENT le JSON.
                 logger.info(f"🔍 Tentative 3 échouée : {e}")
 
             # Tentative 4 : Réparer JSON tronqué
-            # Ferme les chaînes, tableaux et objets ouverts
             repaired = self._repair_truncated_json(text_clean)
             if repaired:
                 try:
@@ -259,35 +263,18 @@ Extrait maintenant les données et retourne UNIQUEMENT le JSON.
     def _repair_truncated_json(self, text: str) -> Optional[str]:
         """
         Tente de réparer un JSON tronqué en fermant les structures ouvertes.
-        Supprime le dernier objet incomplet et ferme proprement.
-
-        Args:
-            text: JSON potentiellement tronqué
-
-        Returns:
-            JSON réparé ou None si impossible
         """
         try:
-            # Trouver la dernière virgule suivie d'un objet incomplet
-            # Supprimer tout ce qui suit la dernière accolade/crochet fermant complet
-            # Stratégie : reculer caractère par caractère jusqu'à trouver un JSON valide
-
-            # Retirer le dernier objet partiel : chercher le dernier },  ou }]
-            # On cherche la dernière occurrence de },\n ou }  suivie d'éléments incomplets
             candidates = []
 
-            # Chercher toutes les positions de fermeture d'objet }
             for i in range(len(text) - 1, 0, -1):
                 if text[i] == '}':
                     candidate = text[:i+1]
-                    # Compter les accolades/crochets pour estimer si on peut fermer
                     open_braces   = candidate.count('{') - candidate.count('}')
                     open_brackets = candidate.count('[') - candidate.count(']')
 
                     if open_braces == 1 and open_brackets == 1:
-                        # Il manque juste ]} pour fermer le tableau partants et l'objet racine
                         repaired = candidate + '\n  ]\n}'
-                        # Nettoyer virgule trailing avant la fermeture
                         repaired = re.sub(r',\s*(\])', r'\1', repaired)
                         candidates.append(repaired)
                         break
@@ -307,12 +294,6 @@ Extrait maintenant les données et retourne UNIQUEMENT le JSON.
     def _validate_extracted_data(self, data: Optional[Dict[str, Any]]) -> bool:
         """
         Valide les données extraites
-
-        Args:
-            data: Données à valider
-
-        Returns:
-            True si valide, False sinon
         """
         if not data:
             return False
@@ -322,7 +303,7 @@ Extrait maintenant les données et retourne UNIQUEMENT le JSON.
                 log_error("❌ Structure racine invalide (course/partants manquants)")
                 return False
 
-            course = data['course']
+            course   = data['course']
             partants = data['partants']
 
             required_course_fields = ['nom', 'hippodrome', 'date', 'nb_partants']
@@ -362,7 +343,7 @@ Extrait maintenant les données et retourne UNIQUEMENT le JSON.
 
     def _rate_limit(self):
         """Applique rate limiting"""
-        now = time.time()
+        now     = time.time()
         elapsed = now - self.last_request_time
         min_interval = 60.0 / self.requests_per_minute
 
@@ -376,12 +357,6 @@ Extrait maintenant les données et retourne UNIQUEMENT le JSON.
     def normalize_cote(self, cote_str: str) -> Optional[float]:
         """
         Normalise une cote en décimale
-
-        Args:
-            cote_str: Cote sous forme texte ("5/1", "3/2", "Evens", etc.)
-
-        Returns:
-            Cote décimale ou None si impossible
         """
         try:
             cote_str = str(cote_str).strip().lower()
@@ -398,7 +373,7 @@ Extrait maintenant les données et retourne UNIQUEMENT le JSON.
             if len(parts) != 2:
                 return None
 
-            numerateur = float(parts[0])
+            numerateur   = float(parts[0])
             denominateur = float(parts[1])
 
             if denominateur == 0:
@@ -415,26 +390,42 @@ Extrait maintenant les données et retourne UNIQUEMENT le JSON.
         max_retries: int = 2
     ) -> Optional[Dict[str, Any]]:
         """
-        Extrait données avec retry automatique
-
-        Args:
-            pdf_path: Chemin PDF
-            max_retries: Nombre tentatives max
-
-        Returns:
-            Données extraites ou None
+        Extrait données avec retry automatique.
+        Respecte le délai suggéré par Gemini en cas de 429.
         """
         for attempt in range(1, max_retries + 1):
             logger.info(f"🔄 Tentative extraction {attempt}/{max_retries}")
 
-            data = self.extract_course_data(pdf_path)
+            try:
+                data = self.extract_course_data(pdf_path)
+                if data:
+                    return data
 
-            if data:
-                return data
+                if attempt < max_retries:
+                    log_warning(f"⚠️ Échec tentative {attempt}, nouvelle tentative dans {self.retry_after}s")
+                    time.sleep(self.retry_after)
 
-            if attempt < max_retries:
-                log_warning(f"⚠️ Échec tentative {attempt}, nouvelle tentative dans {self.retry_after}s")
-                time.sleep(self.retry_after)
+            except Exception as e:
+                err_str = str(e)
+                is_quota = '429' in err_str or 'RESOURCE_EXHAUSTED' in err_str
+
+                if is_quota:
+                    # Extraire le délai suggéré par Google (ex: "retry in 42s")
+                    delay_match = re.search(r'retry[^\d]*(\d+)', err_str, re.IGNORECASE)
+                    wait_sec    = int(delay_match.group(1)) + 2 if delay_match else 45
+
+                    log_error(f"❌ Erreur extraction Gemini : {e}")
+
+                    if attempt < max_retries:
+                        log_warning(f"⚠️ Échec tentative {attempt}, nouvelle tentative dans {wait_sec}s...")
+                        time.sleep(wait_sec)
+                    else:
+                        log_error(f"❌ Quota épuisé — réessayer demain")
+                else:
+                    log_error(f"❌ Erreur extraction Gemini : {e}")
+                    if attempt < max_retries:
+                        log_warning(f"⚠️ Échec tentative {attempt}, nouvelle tentative dans {self.retry_after}s")
+                        time.sleep(self.retry_after)
 
         log_error(f"❌ Échec extraction après {max_retries} tentatives")
         return None
