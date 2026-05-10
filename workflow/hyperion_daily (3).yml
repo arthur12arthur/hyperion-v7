@@ -1,4 +1,4 @@
-name: Hyperion V7 — Analyse LONAB Quotidienne
+name: Hyperion V7 - Analyse LONAB Quotidienne
 
 on:
   schedule:
