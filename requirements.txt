@@ -8,12 +8,18 @@ requests==2.31.0
 numpy==1.26.4
 pandas==2.2.1
 
-# Firebase (optionnel)
-firebase-admin==6.5.0
-
-# HTML parsing (si scraping PMU)
+# HTML parsing (scraping LONAB)
 beautifulsoup4==4.12.3
 lxml==5.2.1
+
+# PDF lecture & validation
+PyPDF2==3.0.1
+
+# Gemini (extraction courses + rapports)
+google-generativeai==0.7.2
+
+# Firebase (optionnel)
+firebase-admin==6.5.0
 
 # Utilitaires
 python-dotenv==1.0.1
