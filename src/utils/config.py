@@ -1,10 +1,14 @@
 """Configuration Hyperion V7"""
 import os
+import yaml
+from pathlib import Path
+
 
 class ConfigManager:
     """Gestionnaire de configuration centralisé"""
-    
+
     def __init__(self):
+        # Valeurs par défaut (si config.yaml absent)
         self._config = {
             'pipeline': {
                 'max_courses_par_jour': 20,
@@ -16,7 +20,16 @@ class ConfigManager:
                 'timeout': 30,
             },
             'database': {
-                'path': 'data/hyperion_v7.db',
+                'sqlite': {
+                    'path': 'data/hyperion_v7.db',
+                    'echo': False,
+                },
+                'backup': {
+                    'enabled': True,
+                    'firebase_enabled': False,
+                    'local_backup_dir': 'data/backups',
+                    'retention_days': 90,
+                }
             },
             'telegram': {
                 'enabled': True,
@@ -36,11 +49,46 @@ class ConfigManager:
             },
             'monte_carlo': {
                 'nb_simulations': 10000,
+                'variance_std': 0.3,
+                'deterministic': True,
             },
             'gemini': {
-                'model': 'gemini-1.5-flash',
-                'max_tokens': 512,
+                'model':       'gemini-2.5-flash',
+                'model_vision': 'gemini-2.5-flash',
+                'model_text':   'gemini-2.5-flash',
+                'max_tokens':  512,
                 'temperature': 0.4,
+                'extraction': {
+                    'temperature': 0.1,
+                    'max_output_tokens': 16000,
+                },
+                'report': {
+                    'temperature': 0.7,
+                    'max_output_tokens': 4000,
+                },
+                'rate_limit': {
+                    'requests_per_minute': 10,
+                    'retry_after_seconds': 5,
+                },
+            },
+            'consensus_internal': {
+                'nb_variantes': 3,
+                'variation_weights_pct': 0.05,
+                'borda': {
+                    'points_position_1': 5,
+                    'points_position_2': 4,
+                    'points_position_3': 3,
+                    'points_position_4': 2,
+                    'points_position_5': 1,
+                }
+            },
+            'consensus_external': {
+                'sources': [],
+                'gemini_search': {
+                    'model': 'gemini-2.5-flash',
+                    'max_sources': 7,
+                    'timeout_seconds': 45,
+                }
             },
             'meta_fusion': {
                 'weight_internal': 0.5,
@@ -51,6 +99,10 @@ class ConfigManager:
                 'enabled': True,
             },
             'finance': {
+                'ev': {
+                    'bookmaker_margin': 0.15,
+                    'threshold_value_bet': 0.05,
+                },
                 'kelly': {
                     'fraction': 0.25,
                     'max_bet_pct': 0.05,
@@ -58,10 +110,42 @@ class ConfigManager:
                 'capital_references': [1000, 10000],
             }
         }
-    
+
+        # Charger config.yaml et fusionner (écrase les défauts)
+        self._load_yaml()
+
+    def _load_yaml(self):
+        """Charge config.yaml depuis la racine du projet"""
+        root = Path(__file__).parent.parent.parent
+        yaml_path = root / 'config.yaml'
+
+        if not yaml_path.exists():
+            yaml_path = root / 'config.yml'
+
+        if yaml_path.exists():
+            try:
+                with open(yaml_path, 'r', encoding='utf-8') as f:
+                    yaml_config = yaml.safe_load(f)
+                if yaml_config:
+                    self._deep_merge(self._config, yaml_config)
+            except Exception as e:
+                print(f"⚠️ Impossible de charger config.yaml : {e}")
+
+    def _deep_merge(self, base: dict, override: dict):
+        """Fusionne override dans base récursivement"""
+        for key, value in override.items():
+            if (
+                key in base
+                and isinstance(base[key], dict)
+                and isinstance(value, dict)
+            ):
+                self._deep_merge(base[key], value)
+            else:
+                base[key] = value
+
     def get(self, key: str, default=None):
-        """Récupère une valeur de configuration avec support de clés imbriquées (ex: 'pipeline.max_courses_par_jour')"""
-        keys = key.split('.')
+        """Récupère valeur avec support clés imbriquées (ex: 'gemini.model_vision')"""
+        keys  = key.split('.')
         value = self._config
         for k in keys:
             if isinstance(value, dict):
@@ -71,47 +155,47 @@ class ConfigManager:
             else:
                 return default
         return value
-    
+
     def set(self, key: str, value):
         """Définit une valeur de configuration"""
-        keys = key.split('.')
+        keys   = key.split('.')
         config = self._config
         for k in keys[:-1]:
             if k not in config:
                 config[k] = {}
             config = config[k]
         config[keys[-1]] = value
-    
+
     def get_all(self):
         """Retourne toute la configuration"""
         return self._config
-    
+
     def get_path(self, *parts):
         """
-        Construit un chemin absolu depuis la racine du projet
-        
+        Construit un Path absolu depuis la racine du projet
+
         Args:
             *parts: Parties du chemin (ex: 'logs', 'hyperion.log')
-        
+                    ou un chemin unique (ex: 'data/hyperion_v7.db')
+
         Returns:
-            Chemin absolu
+            Path absolu
         """
-        # Racine = 3 niveaux au-dessus de ce fichier (config.py est dans src/utils/)
-        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        return os.path.join(root, *parts)
-    
+        root = Path(__file__).parent.parent.parent
+
+        # Si un seul argument avec séparateur, le traiter comme chemin
+        if len(parts) == 1 and isinstance(parts[0], str):
+            p = Path(parts[0])
+            if p.is_absolute():
+                return p
+            return root / p
+
+        return root.joinpath(*parts)
+
     def get_env(self, key: str, default=None):
-        """
-        Récupère une variable d'environnement
-        
-        Args:
-            key: Nom de la variable (ex: 'GEMINI_API_KEY')
-            default: Valeur par défaut si absente
-        
-        Returns:
-            Valeur de la variable ou default
-        """
+        """Récupère variable d'environnement"""
         return os.environ.get(key, default)
+
 
 # Instance globale unique
 config = ConfigManager()
