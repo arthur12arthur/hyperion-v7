@@ -154,7 +154,7 @@ class RapportGenerator:
         for i, ch in enumerate(top5[:5], 1):
             # Noms alternatifs possibles selon la structure Hyperion
             nom   = self._get_cheval_field(ch, 'nom', 'name', 'cheval')
-            score = self._get_cheval_field(ch, 'score_global', 'score', 'score_final', 'note', default=0)
+            score = self._get_cheval_field(ch, 'meta_score', 'score_global', 'score', 'score_final', 'note', default=0)
             cote  = self._get_cheval_field(ch, 'cote', 'odds', 'rapport')
             forme = self._get_cheval_field(ch, 'forme', 'form', 'dernières_courses', 'recentes')
 
