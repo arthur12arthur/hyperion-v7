@@ -6,6 +6,7 @@ Extraction structurée données course depuis PDF via Gemini Vision
 from pathlib import Path
 from typing import Dict, Any, Optional
 import json
+import re
 import time
 
 from google import genai
@@ -31,11 +32,11 @@ class GeminiExtractor:
         # Modèle Vision
         self.model_name = config.get('gemini.model_vision', 'gemini-2.5-flash')
 
-        # Configuration génération
+        # Configuration génération — on retire response_mime_type pour
+        # laisser Gemini retourner du texte libre, plus stable avec les PDF
         self.generation_config = types.GenerateContentConfig(
             temperature=config.get('gemini.extraction.temperature', 0.1),
             max_output_tokens=config.get('gemini.extraction.max_output_tokens', 8000),
-            response_mime_type=config.get('gemini.extraction.response_mime_type', 'application/json'),
             safety_settings=[
                 types.SafetySetting(
                     category='HARM_CATEGORY_HATE_SPEECH',
@@ -151,11 +152,13 @@ Analyse ce document PDF et extrait TOUTES les informations de la course principa
 **INSTRUCTIONS CRITIQUES :**
 
 1. Retourne UNIQUEMENT un objet JSON valide, sans texte avant ou après
-2. Si une information n'est pas trouvée, mets `null` (pas de chaîne vide)
-3. Les cotes doivent être converties en décimales (ex: "5/1" → 6.0, "3/2" → 2.5)
-4. La forme est une chaîne (ex: "1p2p3p4a5p") où p=place, a=arrêté, D=disqualifié, T=tombé
-5. Les gains sont en FCFA (Francs CFA)
-6. Extrais TOUS les partants, même si plus de 20
+2. Pas de commentaires dans le JSON (pas de // ni de /* */)
+3. Pas de virgules trailing après le dernier élément d'un objet ou tableau
+4. Si une information n'est pas trouvée, mets `null` (pas de chaîne vide)
+5. Les cotes doivent être converties en décimales (ex: "5/1" → 6.0, "3/2" → 2.5)
+6. La forme est une chaîne (ex: "1p2p3p4a5p") où p=place, a=arrêté, D=disqualifié, T=tombé
+7. Les gains sont en FCFA (Francs CFA)
+8. Extrais TOUS les partants, même si plus de 20
 
 **STRUCTURE JSON ATTENDUE :**
 
@@ -204,6 +207,7 @@ Analyse ce document PDF et extrait TOUTES les informations de la course principa
 - Vérifie que nb_partants correspond au nombre d'éléments dans le tableau partants
 - Tous les numéros doivent être uniques et séquentiels
 - Si un champ n'existe pas dans le PDF, mets `null`
+- JSON STRICTEMENT VALIDE : pas de commentaires, pas de virgules en trop
 
 Extrait maintenant les données et retourne UNIQUEMENT le JSON.
 """
@@ -212,34 +216,66 @@ Extrait maintenant les données et retourne UNIQUEMENT le JSON.
 
     def _parse_response(self, response) -> Optional[Dict[str, Any]]:
         """
-        Parse la réponse Gemini en JSON
+        Parse la réponse Gemini en JSON avec nettoyage renforcé (5 tentatives)
 
         Args:
             response: Réponse Gemini
 
         Returns:
-            Dict données ou None si échec parsing
+            Dict données ou None si toutes les tentatives échouent
         """
         try:
             text = response.text.strip()
 
-            # Nettoyer markdown si présent
+            # Nettoyer blocs markdown
             if text.startswith('```json'):
                 text = text[7:]
             if text.startswith('```'):
                 text = text[3:]
             if text.endswith('```'):
                 text = text[:-3]
-
             text = text.strip()
 
-            data = json.loads(text)
-            return data
+            # Tentative 1 : JSON direct
+            try:
+                return json.loads(text)
+            except json.JSONDecodeError:
+                pass
 
-        except json.JSONDecodeError as e:
-            log_error(f"❌ Erreur parsing JSON : {e}")
-            logger.debug(f"Réponse brute : {response.text[:500]}")
+            # Tentative 2 : Supprimer commentaires // et /* */
+            text_clean = re.sub(r'//[^\n]*', '', text)
+            text_clean = re.sub(r'/\*.*?\*/', '', text_clean, flags=re.DOTALL)
+            try:
+                return json.loads(text_clean)
+            except json.JSONDecodeError:
+                pass
+
+            # Tentative 3 : Supprimer virgules trailing avant } ou ]
+            text_clean = re.sub(r',\s*([}\]])', r'\1', text_clean)
+            try:
+                return json.loads(text_clean)
+            except json.JSONDecodeError:
+                pass
+
+            # Tentative 4 : Extraire premier bloc JSON valide {...}
+            match = re.search(r'\{.*\}', text_clean, re.DOTALL)
+            if match:
+                try:
+                    return json.loads(match.group())
+                except json.JSONDecodeError:
+                    pass
+
+            # Tentative 5 : json5 comme filet de sécurité (tolère JSON non strict)
+            try:
+                import json5
+                return json5.loads(text)
+            except (ImportError, Exception):
+                pass
+
+            log_error("❌ Erreur parsing JSON : toutes les tentatives ont échoué")
+            logger.debug(f"Réponse brute (500 chars) : {response.text[:500]}")
             return None
+
         except Exception as e:
             log_error(f"❌ Erreur inattendue parsing : {e}")
             return None
