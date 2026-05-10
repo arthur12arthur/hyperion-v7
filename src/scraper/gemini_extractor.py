@@ -29,7 +29,7 @@ class GeminiExtractor:
         genai.configure(api_key=api_key)
         
         # Modèle Vision
-        self.model_name = config.get('gemini.model_vision', 'gemini-2.0-flash-exp')
+        self.model_name = config.get('gemini.model_vision', 'gemini-1.5-flash')
         
         # Configuration génération
         self.generation_config = {
