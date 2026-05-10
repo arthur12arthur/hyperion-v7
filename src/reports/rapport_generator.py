@@ -4,6 +4,7 @@ Analyse narrative des pronostics via Gemini AI
 """
 
 import os
+import re
 import json
 import time
 from typing import Dict, Any, List, Optional
@@ -50,7 +51,7 @@ class RapportGenerator:
             or os.environ.get('GEMINI_API_KEY')
         )
         self.model = 'gemini-2.5-flash'
-        self.max_tokens = config.get('gemini.max_tokens', 512)
+        self.max_tokens = config.get('gemini.max_tokens', 1024)
         self.temperature = config.get('gemini.temperature', 0.4)
         self.enabled = bool(api_key)
 
@@ -58,7 +59,6 @@ class RapportGenerator:
             log_warning("⚠️ GEMINI_API_KEY manquant — rapports désactivés")
             self.client = None
         else:
-            # Nouveau client unifié
             self.client = genai.Client(api_key=api_key)
             logger.info(f"✅ RapportGenerator initialisé (modèle: {self.model})")
 
@@ -86,22 +86,33 @@ class RapportGenerator:
 
         prompt = self._build_prompt(course, pronostic)
 
-        for attempt in range(3):
-            try:
-                result = self._call_gemini(prompt)
-                if result:
-                    log_success(f"✅ Rapport Gemini généré ({len(result)} chars)")
-                    return result
-            except Exception as e:
-                log_warning(f"Gemini tentative {attempt+1}/3 échouée : {e}")
-                if attempt < 2:
-                    time.sleep(2 ** attempt)
+        for attempt in range(1, 4):
+                try:
+                    result = self._call_gemini(prompt, self.model)
+                    if result:
+                        log_success(f"✅ Rapport Gemini généré ({len(result)} chars)")
+                        return result
+                except Exception as e:
+                    err_str = str(e)
+                    is_quota = '429' in err_str or 'RESOURCE_EXHAUSTED' in err_str
+
+                    if is_quota:
+                        delay_match = re.search(r'retry[^\d]*(\d+)', err_str, re.IGNORECASE)
+                        wait_sec = int(delay_match.group(1)) + 2 if delay_match else 40
+                        log_warning(f"⚠️ Gemini tentative {attempt}/3 échouée — attente {wait_sec}s...")
+                        if attempt < 3:
+                            time.sleep(wait_sec)
+                    else:
+                        log_warning(f"⚠️ Gemini tentative {attempt}/3 échouée : {e}")
+                        if attempt < 3:
+                            time.sleep(3)
 
         log_warning("⚠️ Gemini indisponible — rapport fallback")
         return self._fallback_report(course, pronostic)
 
-    def _call_gemini(self, prompt: str) -> Optional[str]:
+    def _call_gemini(self, prompt: str, model: str = None) -> Optional[str]:
         """Appel API Gemini via nouveau SDK"""
+        model = model or self.model
 
         generation_config = types.GenerateContentConfig(
             temperature=self.temperature,
@@ -110,13 +121,13 @@ class RapportGenerator:
         )
 
         response = self.client.models.generate_content(
-            model=self.model,
+            model=model,
             contents=prompt,
             config=generation_config
         )
 
         text = response.text
-        if not text:
+        if not text or not text.strip():
             raise Exception("Réponse Gemini vide")
 
         return text.strip()
@@ -125,33 +136,54 @@ class RapportGenerator:
     # HELPERS
     # ─────────────────────────────────────────
 
+    def _get_cheval_field(self, ch: Dict, *keys, default='?'):
+        """Cherche un champ dans le dict cheval avec plusieurs noms possibles"""
+        for key in keys:
+            val = ch.get(key)
+            if val is not None and val != '':
+                return val
+        return default
+
     def _build_prompt(self, course: Dict[str, Any], pronostic: Dict[str, Any]) -> str:
         """Construit le prompt Gemini"""
-        top5 = pronostic.get('top5', [])
+        top5     = pronostic.get('top5', [])
         elimines = pronostic.get('elimines', [])
         confiance = pronostic.get('confiance', 0)
 
         top5_lines = []
         for i, ch in enumerate(top5[:5], 1):
-            nom = ch.get('nom', f"#{ch.get('numero', '?')}")
-            score = ch.get('score_global', 0)
-            cote = ch.get('cote', '?')
-            forme = ch.get('forme', 'N/A')
+            # Noms alternatifs possibles selon la structure Hyperion
+            nom   = self._get_cheval_field(ch, 'nom', 'name', 'cheval')
+            score = self._get_cheval_field(ch, 'score_global', 'score', 'score_final', 'note', default=0)
+            cote  = self._get_cheval_field(ch, 'cote', 'odds', 'rapport')
+            forme = self._get_cheval_field(ch, 'forme', 'form', 'dernières_courses', 'recentes')
+
+            try:
+                score_fmt = f"{float(score):.2f}/10"
+            except (ValueError, TypeError):
+                score_fmt = str(score)
+
             top5_lines.append(
-                f"{i}. {nom} — score {score:.2f}/10, cote {cote}, forme [{forme}]"
+                f"{i}. {nom} — score {score_fmt}, cote {cote}, forme [{forme}]"
             )
 
         elimines_lines = []
         for e in elimines[:4]:
-            cheval = e.get('cheval', {})
-            nom = cheval.get('nom', '?')
-            motifs = ", ".join(e.get('motifs', []))
-            elimines_lines.append(f"- {nom} : {motifs[:100]}")
+            # Le cheval peut être directement le dict ou imbriqué
+            cheval = e.get('cheval', e)
+            nom    = self._get_cheval_field(cheval, 'nom', 'name')
+            motifs = e.get('motifs', e.get('raisons', e.get('reasons', [])))
+            if isinstance(motifs, list):
+                motifs = ", ".join(str(m) for m in motifs)
+            elimines_lines.append(f"- {nom} : {str(motifs)[:100]}")
+
+        # Log de diagnostic pour vérifier les données
+        logger.debug(f"🔍 Prompt top5 : {top5_lines}")
 
         return PROMPT_TEMPLATE.format(
             hippodrome=course.get('hippodrome', 'Inconnu'),
             distance=course.get('distance', 0),
-            nb_partants=course.get('nb_partants', 0),
+            nb_partants=course.get('nb_partants', len(top5)),
             terrain=course.get('terrain', 'gazon'),
             top5_details="\n".join(top5_lines) or "Non disponible",
             elimines_details="\n".join(elimines_lines) or "Aucun",
@@ -160,11 +192,11 @@ class RapportGenerator:
 
     def _fallback_report(self, course: Dict[str, Any], pronostic: Dict[str, Any]) -> str:
         """Rapport minimal sans Gemini"""
-        top5 = pronostic.get('top5', [])
+        top5      = pronostic.get('top5', [])
         confiance = pronostic.get('confiance', 0)
 
-        favori = top5[0].get('nom', '?') if top5 else '?'
-        second = top5[1].get('nom', '?') if len(top5) > 1 else '?'
+        favori = self._get_cheval_field(top5[0], 'nom', 'name') if top5 else '?'
+        second = self._get_cheval_field(top5[1], 'nom', 'name') if len(top5) > 1 else '?'
 
         return (
             f"[Rapport automatique — Gemini indisponible]\n"
@@ -198,15 +230,16 @@ class RapportGenerator:
             return f"Aucune course analysée le {date_str}."
 
         confidences = [r.get('confiance', 0) for r in all_results]
-        conf_moy = sum(confidences) / len(confidences) if confidences else 0
+        conf_moy    = sum(confidences) / len(confidences) if confidences else 0
 
         best = sorted(all_results, key=lambda x: x.get('confiance', 0), reverse=True)[:3]
         best_lines = []
         for r in best:
             course = r.get('course', {})
-            hipp = course.get('hippodrome', '?')
-            top1 = r.get('top5', [{}])[0].get('nom', '?')
-            conf = r.get('confiance', 0)
+            hipp   = course.get('hippodrome', '?')
+            top1_ch = r.get('top5', [{}])[0]
+            top1   = self._get_cheval_field(top1_ch, 'nom', 'name')
+            conf   = r.get('confiance', 0)
             best_lines.append(f"• {hipp} → {top1} ({conf:.0f}%)")
 
         summary = (
