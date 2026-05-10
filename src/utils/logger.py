@@ -1,159 +1,74 @@
 """
-Hyperion V7 - Système de Logging
-Configuration centralisée avec colorisation et rotation fichiers
+Hyperion V7 - Système de logging
 """
 
 import logging
-import sys
-from pathlib import Path
-from logging.handlers import RotatingFileHandler
-from typing import Optional
-
-try:
-    import colorlog
-    COLORLOG_AVAILABLE = True
-except ImportError:
-    COLORLOG_AVAILABLE = False
-
+import os
+from datetime import datetime
 from .config import config
 
 
-def setup_logger(
-    name: str = "hyperion",
-    level: Optional[str] = None,
-    log_file: Optional[str] = None
-) -> logging.Logger:
-    """
-    Configure et retourne un logger
+def setup_logger():
+    """Configure et retourne le logger principal"""
     
-    Args:
-        name: Nom du logger
-        level: Niveau logging (DEBUG, INFO, WARNING, ERROR, CRITICAL)
-        log_file: Chemin fichier log (optionnel)
-        
-    Returns:
-        Logger configuré
-    """
+    # Nom fichier log avec date
+    log_file = f"logs/hyperion_{datetime.now().strftime('%Y%m%d')}.log"
+    log_path = config.get_path(log_file)
     
-    # Récupérer config
-    if level is None:
-        level = config.get('logging.level', 'INFO')
-    
-    log_level = getattr(logging, level.upper())
+    # Créer le dossier logs/ si nécessaire
+    log_dir = os.path.dirname(log_path)
+    if log_dir:
+        os.makedirs(log_dir, exist_ok=True)
     
     # Créer logger
-    logger = logging.getLogger(name)
-    logger.setLevel(log_level)
+    logger_instance = logging.getLogger('hyperion')
+    logger_instance.setLevel(logging.INFO)
     
-    # Éviter duplication handlers
-    if logger.handlers:
-        return logger
+    # Éviter les handlers dupliqués
+    if logger_instance.handlers:
+        return logger_instance
     
-    # Format
-    log_format = config.get(
-        'logging.format',
-        '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    # Handler fichier
+    file_handler = logging.FileHandler(log_path, encoding='utf-8')
+    file_handler.setLevel(logging.DEBUG)
+    file_formatter = logging.Formatter(
+        '%(asctime)s | %(levelname)-8s | %(message)s',
+        datefmt='%H:%M:%S'
     )
+    file_handler.setFormatter(file_formatter)
     
-    # Handler Console
-    if config.get('logging.console.enabled', True):
-        console_handler = logging.StreamHandler(sys.stdout)
-        console_handler.setLevel(log_level)
-        
-        # Colorisation si disponible
-        if COLORLOG_AVAILABLE and config.get('logging.console.colorized', True):
-            color_format = (
-                '%(log_color)s%(levelname)-8s%(reset)s '
-                '%(cyan)s%(name)s%(reset)s - %(message)s'
-            )
-            formatter = colorlog.ColoredFormatter(
-                color_format,
-                log_colors={
-                    'DEBUG': 'blue',
-                    'INFO': 'green',
-                    'WARNING': 'yellow',
-                    'ERROR': 'red',
-                    'CRITICAL': 'red,bg_white',
-                }
-            )
-        else:
-            formatter = logging.Formatter(log_format)
-        
-        console_handler.setFormatter(formatter)
-        logger.addHandler(console_handler)
+    # Handler console
+    console_handler = logging.StreamHandler()
+    console_handler.setLevel(logging.INFO)
+    console_formatter = logging.Formatter('%(message)s')
+    console_handler.setFormatter(console_formatter)
     
-    # Handler Fichier
-    if config.get('logging.file.enabled', True):
-        if log_file is None:
-            log_file = config.get('logging.file.path', 'logs/hyperion_v7.log')
-        
-        
-        log_path = config.get_path(log_file)
-# Créer le dossier parent si nécessaire
-import os
-log_dir = os.path.dirname(log_path)
-if log_dir:
-    os.makedirs(log_dir, exist_ok=True)
-        file_handler = RotatingFileHandler(
-            log_path,
-            maxBytes=config.get('logging.file.max_bytes', 10485760),  # 10 MB
-            backupCount=config.get('logging.file.backup_count', 5),
-            encoding='utf-8'
-        )
-        file_handler.setLevel(log_level)
-        
-        file_formatter = logging.Formatter(log_format)
-        file_handler.setFormatter(file_formatter)
-        
-        logger.addHandler(file_handler)
+    logger_instance.addHandler(file_handler)
+    logger_instance.addHandler(console_handler)
     
-    return logger
+    return logger_instance
 
 
-# Logger global par défaut
+# Fonctions helper pour logging coloré/formaté
+def log_success(message: str):
+    """Log un message de succès"""
+    logger.info(f"✅ {message}")
+
+
+def log_warning(message: str):
+    """Log un avertissement"""
+    logger.warning(f"⚠️ {message}")
+
+
+def log_error(message: str):
+    """Log une erreur"""
+    logger.error(f"❌ {message}")
+
+
+def log_processing(message: str):
+    """Log une étape en cours"""
+    logger.info(f"🔄 {message}")
+
+
+# Instance globale
 logger = setup_logger()
-
-
-def log_section(title: str, logger_instance: Optional[logging.Logger] = None):
-    """
-    Affiche une section visuelle dans les logs
-    
-    Args:
-        title: Titre de la section
-        logger_instance: Logger à utiliser (défaut: global)
-    """
-    if logger_instance is None:
-        logger_instance = logger
-    
-    separator = "=" * 60
-    logger_instance.info(separator)
-    logger_instance.info(f"  {title}")
-    logger_instance.info(separator)
-
-
-def log_success(message: str, logger_instance: Optional[logging.Logger] = None):
-    """Log message succès avec émoji"""
-    if logger_instance is None:
-        logger_instance = logger
-    logger_instance.info(f"✅ {message}")
-
-
-def log_error(message: str, logger_instance: Optional[logging.Logger] = None):
-    """Log message erreur avec émoji"""
-    if logger_instance is None:
-        logger_instance = logger
-    logger_instance.error(f"❌ {message}")
-
-
-def log_warning(message: str, logger_instance: Optional[logging.Logger] = None):
-    """Log message warning avec émoji"""
-    if logger_instance is None:
-        logger_instance = logger
-    logger_instance.warning(f"⚠️ {message}")
-
-
-def log_processing(message: str, logger_instance: Optional[logging.Logger] = None):
-    """Log message traitement avec émoji"""
-    if logger_instance is None:
-        logger_instance = logger
-    logger_instance.info(f"🔄 {message}")
