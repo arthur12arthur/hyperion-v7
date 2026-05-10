@@ -1,1 +1,4 @@
-"""Module de gestion de base de données SQLite - Hyperion V7"""
+"""Hyperion V7 - Module Database"""
+from .manager import DatabaseManager
+
+__all__ = ['DatabaseManager']
