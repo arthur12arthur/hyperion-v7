@@ -8,7 +8,8 @@ import json
 import time
 from typing import Dict, Any, List, Optional
 
-import httpx
+from google import genai
+from google.genai import types
 
 from ..utils.config import config
 from ..utils.logger import logger, log_success, log_warning
@@ -43,21 +44,22 @@ Réponds en français, de façon directe et professionnelle. Pas de bullet point
 class RapportGenerator:
     """Génère des rapports narratifs via Gemini"""
 
-    GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-
     def __init__(self):
-        self.api_key = (
+        api_key = (
             config.get('gemini.api_key')
             or os.environ.get('GEMINI_API_KEY')
         )
-        self.model = config.get('gemini.model', 'gemini-1.5-flash')
+        self.model = config.get('gemini.model', 'gemini-2.5-flash')
         self.max_tokens = config.get('gemini.max_tokens', 512)
         self.temperature = config.get('gemini.temperature', 0.4)
-        self.enabled = bool(self.api_key)
+        self.enabled = bool(api_key)
 
         if not self.enabled:
             log_warning("⚠️ GEMINI_API_KEY manquant — rapports désactivés")
+            self.client = None
         else:
+            # Nouveau client unifié
+            self.client = genai.Client(api_key=api_key)
             logger.info(f"✅ RapportGenerator initialisé (modèle: {self.model})")
 
     # ─────────────────────────────────────────
@@ -99,33 +101,25 @@ class RapportGenerator:
         return self._fallback_report(course, pronostic)
 
     def _call_gemini(self, prompt: str) -> Optional[str]:
-        """Appel API Gemini"""
-        url = self.GEMINI_API_URL.format(model=self.model)
-        params = {"key": self.api_key}
+        """Appel API Gemini via nouveau SDK"""
 
-        payload = {
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "temperature": self.temperature,
-                "maxOutputTokens": self.max_tokens,
-                "topP": 0.8
-            }
-        }
+        generation_config = types.GenerateContentConfig(
+            temperature=self.temperature,
+            max_output_tokens=self.max_tokens,
+            top_p=0.8
+        )
 
-        with httpx.Client(timeout=30) as client:
-            resp = client.post(url, params=params, json=payload)
+        response = self.client.models.generate_content(
+            model=self.model,
+            contents=prompt,
+            config=generation_config
+        )
 
-        if resp.status_code != 200:
-            raise Exception(f"HTTP {resp.status_code}: {resp.text[:200]}")
+        text = response.text
+        if not text:
+            raise Exception("Réponse Gemini vide")
 
-        data = resp.json()
-
-        # Extraire texte réponse
-        try:
-            text = data["candidates"][0]["content"]["parts"][0]["text"]
-            return text.strip()
-        except (KeyError, IndexError) as e:
-            raise Exception(f"Parse réponse Gemini: {e} — {json.dumps(data)[:200]}")
+        return text.strip()
 
     # ─────────────────────────────────────────
     # HELPERS
@@ -203,11 +197,9 @@ class RapportGenerator:
         if nb == 0:
             return f"Aucune course analysée le {date_str}."
 
-        # Confiance moyenne
         confidences = [r.get('confiance', 0) for r in all_results]
         conf_moy = sum(confidences) / len(confidences) if confidences else 0
 
-        # Meilleures courses
         best = sorted(all_results, key=lambda x: x.get('confiance', 0), reverse=True)[:3]
         best_lines = []
         for r in best:
