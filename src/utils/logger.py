@@ -87,9 +87,13 @@ def setup_logger(
         if log_file is None:
             log_file = config.get('logging.file.path', 'logs/hyperion_v7.log')
         
-        log_path = config.get_path(log_file)
-        log_path.parent.mkdir(parents=True, exist_ok=True)
         
+        log_path = config.get_path(log_file)
+# Créer le dossier parent si nécessaire
+import os
+log_dir = os.path.dirname(log_path)
+if log_dir:
+    os.makedirs(log_dir, exist_ok=True)
         file_handler = RotatingFileHandler(
             log_path,
             maxBytes=config.get('logging.file.max_bytes', 10485760),  # 10 MB
