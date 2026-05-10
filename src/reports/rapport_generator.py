@@ -49,7 +49,7 @@ class RapportGenerator:
             config.get('gemini.api_key')
             or os.environ.get('GEMINI_API_KEY')
         )
-        self.model = os.environ.get('GEMINI_MODEL', None) or config.get('gemini.model_text') or config.get('gemini.model') or 'gemini-2.5-flash'
+        self.model = 'gemini-2.5-flash'
         self.max_tokens = config.get('gemini.max_tokens', 512)
         self.temperature = config.get('gemini.temperature', 0.4)
         self.enabled = bool(api_key)
