@@ -24,4 +24,4 @@ dependencies = [
 ]
 
 [tool.setuptools]
-packages = ["src"]
+packages = ["src", "src.utils", "src.filter", "src.scoring", "src.consensus", "src.hades", "src.financial", "src.telegram", "src.reports", "src.scraper", "src.database"]

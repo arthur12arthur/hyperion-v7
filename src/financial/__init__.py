@@ -1,7 +1,4 @@
 """
-Hyperion V7 - Module Financier
+Module Financial — EV/Kelly
+Calcul value bets et Kelly criterion
 """
-
-from .ev_kelly import EVKellyCalculator
-
-__all__ = ['EVKellyCalculator']

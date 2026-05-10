@@ -1,9 +1,8 @@
 """
-Hyperion V7 - Module Consensus
+Module Consensus Hyperion V7
+Génération variantes + agrégation Borda
 """
 
 from .internal_consensus import InternalConsensusBuilder
-from .external_consensus import ExternalConsensusBuilder
-from .meta_fusion import MetaFusion
 
-__all__ = ['InternalConsensusBuilder', 'ExternalConsensusBuilder', 'MetaFusion']
+__all__ = ['InternalConsensusBuilder']

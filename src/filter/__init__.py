@@ -1,5 +1,6 @@
 """
-Hyperion V7 - Module Filtrage
+Module Filtre Hyperion V7
+Élimination chevaux sans chance
 """
 
 from .hyperion_filter import HyperionFilter, FormuleBorda

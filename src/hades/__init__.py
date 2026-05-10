@@ -1,7 +1,4 @@
 """
-Hyperion V7 - Module HADES
+Module HADES — Anti-Manipulation
+Détection anomalies et manipulations
 """
-
-from .anti_manipulation import HADESModule
-
-__all__ = ['HADESModule']

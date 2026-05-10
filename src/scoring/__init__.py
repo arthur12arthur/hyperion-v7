@@ -1,8 +1,8 @@
 """
-Hyperion V7 - Module Scoring
+Module Scoring Hyperion V7
+Calcul scores multicritères
 """
 
 from .base_scorer import BaseScorer
-from .monte_carlo import MonteCarloSimulator, ConsensusCalculator
 
-__all__ = ['BaseScorer', 'MonteCarloSimulator', 'ConsensusCalculator']
+__all__ = ['BaseScorer']
