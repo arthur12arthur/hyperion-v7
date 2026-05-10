@@ -1,7 +1,7 @@
 # Hyperion V7 — Dépendances Python
 
 # HTTP
-httpx==0.27.0
+httpx==0.28.1
 requests==2.31.0
 
 # Data
