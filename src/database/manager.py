@@ -62,10 +62,6 @@ class DatabaseManager:
         """
         Sauvegarde complète d'un résultat pipeline dans la DB.
         Appelé par HyperionPipeline._save_to_db()
-
-        Args:
-            result: Dict résultat _analyse_course
-            target_date: date cible (date object)
         """
         course_data = result.get('course', {})
         top5_final  = result.get('top5_final', [])
@@ -73,7 +69,6 @@ class DatabaseManager:
         ev_kelly    = result.get('ev_kelly', {})
 
         try:
-            # ── Course ────────────────────────────────────────────
             course_id = course_data.get('id_course', f"course_{target_date}")
             date_dt   = datetime.combine(target_date, datetime.min.time())
 
@@ -87,7 +82,6 @@ class DatabaseManager:
                 terrain     = course_data.get('terrain'),
             )
 
-            # ── Chevaux ───────────────────────────────────────────
             chevaux_data = []
             for ch in course_data.get('chevaux', []):
                 chevaux_data.append({
@@ -113,18 +107,16 @@ class DatabaseManager:
             if chevaux_data:
                 self.bulk_create_chevaux(course_obj.id, chevaux_data)
 
-            # ── Prédiction ────────────────────────────────────────
             self.create_prediction(
-                course_id           = course_obj.id,
-                top5_final          = top5_final,
-                nb_simulations      = 10000,
-                version_hyperion    = '7.0.0',
-                ev_kelly_data       = ev_kelly,
-                niveau_alerte_hades = hades.get('niveau_global', 'green'),
+                course_id             = course_obj.id,
+                top5_final            = top5_final,
+                nb_simulations        = 10000,
+                version_hyperion      = '7.0.0',
+                ev_kelly_data         = ev_kelly,
+                niveau_alerte_hades   = hades.get('niveau_global', 'green'),
                 rapport_telegram_sent = False,
             )
 
-            # ── Signaux HADES ─────────────────────────────────────
             for signal in hades.get('signaux', []):
                 self.create_signal_manipulation(
                     course_id     = course_obj.id,
@@ -165,15 +157,15 @@ class DatabaseManager:
                 return existing
 
             course = Course(
-                course_id=course_id,
-                date=date,
-                hippodrome=hippodrome,
-                nom_course=nom_course,
-                distance=distance,
-                terrain=terrain,
-                nb_partants=nb_partants,
-                source_pdf_url=source_pdf_url,
-                pdf_path=pdf_path
+                course_id      = course_id,
+                date           = date,
+                hippodrome     = hippodrome,
+                nom_course     = nom_course,
+                distance       = distance,
+                terrain        = terrain,
+                nb_partants    = nb_partants,
+                source_pdf_url = source_pdf_url,
+                pdf_path       = pdf_path
             )
 
             session.add(course)
@@ -279,10 +271,8 @@ class DatabaseManager:
         session = self.get_session()
         try:
             query = session.query(Cheval).filter_by(course_id=course_id)
-
             if filtres is False:
                 query = query.filter_by(filtre=False)
-
             return query.order_by(Cheval.numero).all()
         finally:
             session.close()
@@ -326,10 +316,10 @@ class DatabaseManager:
 
         try:
             prediction = Prediction(
-                course_id=course_id,
-                top5_final=top5_final,
-                nb_simulations=nb_simulations,
-                version_hyperion=version_hyperion,
+                course_id        = course_id,
+                top5_final       = top5_final,
+                nb_simulations   = nb_simulations,
+                version_hyperion = version_hyperion,
                 **kwargs
             )
 
@@ -370,7 +360,7 @@ class DatabaseManager:
         try:
             prediction = session.query(Prediction).get(prediction_id)
             if prediction:
-                prediction.rapport_telegram_sent = True
+                prediction.rapport_telegram_sent      = True
                 prediction.rapport_telegram_timestamp = datetime.utcnow()
                 session.commit()
         except Exception as e:
@@ -402,11 +392,11 @@ class DatabaseManager:
                 return existing
 
             resultat = ResultatReel(
-                course_id=course_id,
-                ordre_arrivee=ordre_arrivee,
-                numero_gagnant=numero_gagnant,
-                nom_gagnant=nom_gagnant,
-                top3=top3,
+                course_id      = course_id,
+                ordre_arrivee  = ordre_arrivee,
+                numero_gagnant = numero_gagnant,
+                nom_gagnant    = nom_gagnant,
+                top3           = top3,
                 **kwargs
             )
 
@@ -449,11 +439,11 @@ class DatabaseManager:
 
         try:
             signal = SignalManipulation(
-                course_id=course_id,
-                cheval_numero=cheval_numero,
-                type_signal=type_signal,
-                niveau=niveau,
-                message=message,
+                course_id     = course_id,
+                cheval_numero = cheval_numero,
+                type_signal   = type_signal,
+                niveau        = niveau,
+                message       = message,
                 **kwargs
             )
 
@@ -470,15 +460,17 @@ class DatabaseManager:
         finally:
             session.close()
 
-    def get_signaux_by_course(self, course_id: int, niveau: Optional[str] = None) -> List[SignalManipulation]:
+    def get_signaux_by_course(
+        self,
+        course_id: int,
+        niveau: Optional[str] = None
+    ) -> List[SignalManipulation]:
 
         session = self.get_session()
         try:
             query = session.query(SignalManipulation).filter_by(course_id=course_id)
-
             if niveau:
                 query = query.filter_by(niveau=niveau)
-
             return query.all()
         finally:
             session.close()
@@ -506,11 +498,11 @@ class DatabaseManager:
             ).first()
 
             if cache and not cache.is_expired():
-                logger.info(f"✅ Cache simulation trouvé et valide : {course_hash[:8]}...")
+                logger.info(f"✅ Cache simulation trouvé : {course_hash[:8]}...")
                 return cache
 
             if cache and cache.is_expired():
-                logger.info(f"🗑️ Cache expiré, suppression : {course_hash[:8]}...")
+                logger.info(f"🗑️ Cache expiré : {course_hash[:8]}...")
                 session.delete(cache)
                 session.commit()
 
@@ -539,13 +531,13 @@ class DatabaseManager:
             expires_at  = datetime.utcnow() + timedelta(hours=ttl_hours)
 
             cache = CacheSimulation(
-                course_id_hash=course_hash,
-                seed=seed,
-                simulations_json=simulations_json,
-                stats_json=stats_json,
-                nb_simulations=nb_simulations,
-                variance_std=variance_std,
-                expires_at=expires_at
+                course_id_hash = course_hash,
+                seed           = seed,
+                simulations_json = simulations_json,
+                stats_json     = stats_json,
+                nb_simulations = nb_simulations,
+                variance_std   = variance_std,
+                expires_at     = expires_at
             )
 
             session.add(cache)
@@ -607,10 +599,10 @@ class DatabaseManager:
                     'message': 'Aucune course avec résultats sur cette période'
                 }
 
-            nb_courses        = len(courses)
-            nb_top3_correct   = 0
-            nb_top5_correct   = 0
-            nb_gagnant_correct = 0
+            nb_courses             = len(courses)
+            nb_top3_correct        = 0
+            nb_top5_correct        = 0
+            nb_gagnant_correct     = 0
             precisions_positionnelles = {1: 0, 2: 0, 3: 0}
 
             for course in courses:
@@ -623,22 +615,19 @@ class DatabaseManager:
 
                 if len(set(pred_top5[:3]) & set(reel_top3)) >= 2:
                     nb_top3_correct += 1
-
                 if len(set(pred_top5) & set(reel_top5)) >= 3:
                     nb_top5_correct += 1
-
                 if pred_top5[0] == reel_gagnant:
                     nb_gagnant_correct += 1
-
                 for pos in range(1, 4):
                     if pred_top5[pos-1] == reel_top5[pos-1]:
                         precisions_positionnelles[pos] += 1
 
             return {
-                'nb_courses':          nb_courses,
-                'precision_top3':      nb_top3_correct   / nb_courses,
-                'precision_top5':      nb_top5_correct   / nb_courses,
-                'precision_gagnant':   nb_gagnant_correct / nb_courses,
+                'nb_courses':           nb_courses,
+                'precision_top3':       nb_top3_correct       / nb_courses,
+                'precision_top5':       nb_top5_correct       / nb_courses,
+                'precision_gagnant':    nb_gagnant_correct    / nb_courses,
                 'precision_position_1': precisions_positionnelles[1] / nb_courses,
                 'precision_position_2': precisions_positionnelles[2] / nb_courses,
                 'precision_position_3': precisions_positionnelles[3] / nb_courses,
@@ -658,17 +647,17 @@ class DatabaseManager:
 
         try:
             perf = PerformanceModele(
-                date_debut=date_debut,
-                date_fin=date_fin,
-                nb_courses=metrics['nb_courses'],
-                precision_top3=metrics.get('precision_top3'),
-                precision_top5=metrics.get('precision_top5'),
-                precision_gagnant=metrics.get('precision_gagnant'),
-                precision_position_1=metrics.get('precision_position_1'),
-                precision_position_2=metrics.get('precision_position_2'),
-                precision_position_3=metrics.get('precision_position_3'),
-                roi_simule=metrics.get('roi_simule'),
-                details_json=metrics
+                date_debut           = date_debut,
+                date_fin             = date_fin,
+                nb_courses           = metrics['nb_courses'],
+                precision_top3       = metrics.get('precision_top3'),
+                precision_top5       = metrics.get('precision_top5'),
+                precision_gagnant    = metrics.get('precision_gagnant'),
+                precision_position_1 = metrics.get('precision_position_1'),
+                precision_position_2 = metrics.get('precision_position_2'),
+                precision_position_3 = metrics.get('precision_position_3'),
+                roi_simule           = metrics.get('roi_simule'),
+                details_json         = metrics
             )
 
             session.add(perf)
@@ -710,7 +699,7 @@ class DatabaseManager:
         if backup_dir is None:
             backup_dir = config.get('database.backup.local_backup_dir', 'data/backups')
 
-        backup_path = config.get_path(backup_dir)
+        backup_path = Path(config.get_path(backup_dir))
         backup_path.mkdir(parents=True, exist_ok=True)
 
         timestamp   = datetime.utcnow().strftime('%Y%m%d_%H%M%S')
@@ -726,4 +715,10 @@ class DatabaseManager:
 
     def _clean_old_backups(self, backup_dir: Path):
 
-        retention_days = config.get('database.ba
+        retention_days = config.get('database.backup.retention_days', 90)
+        date_limite    = datetime.utcnow() - timedelta(days=retention_days)
+
+        for backup_file in backup_dir.glob("hyperion_v7_*.db"):
+            if backup_file.stat().st_mtime < date_limite.timestamp():
+                backup_file.unlink()
+                logger.info(f"Ancien backup supprimé : {backup_file.name}")
