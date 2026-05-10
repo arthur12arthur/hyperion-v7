@@ -215,8 +215,8 @@ telegram:
 
 # Gemini IA
 gemini:
-  model_vision: "gemini-2.0-flash-exp"
-  model_text: "gemini-2.0-flash-exp"
+  model_vision: "gemini-2.0-flash"
+  model_text: "gemini-2.0-flash"
   
   # Extraction PDF
   extraction:
