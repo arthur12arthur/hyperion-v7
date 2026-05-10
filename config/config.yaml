@@ -104,7 +104,7 @@ consensus_external:
       enabled: true
   
   gemini_search:
-    model: "gemini-2.0-flash"
+    model: "gemini-1.5-flash"
     max_sources: 7
     timeout_seconds: 45
 
@@ -190,8 +190,8 @@ telegram:
 
 # Gemini IA
 gemini:
-  model_vision: "gemini-2.0-flash"
-  model_text: "gemini-2.0-flash"
+  model_vision: "gemini-1.5-flash"
+  model_text: "gemini-1.5-flash"
   
   extraction:
     temperature: 0.1
