@@ -122,7 +122,7 @@ class RapportGenerator:
 
         generation_config = types.GenerateContentConfig(
             temperature=self.temperature,
-            max_output_tokens=self.max_tokens,
+            max_output_tokens=1024,  # Forcé — ne pas lire depuis config (trop bas)
             top_p=0.8
         )
 
@@ -263,4 +263,3 @@ class RapportGenerator:
             + "\n".join(best_lines)
         )
         return summary
-                
