@@ -138,6 +138,7 @@ class RapportGenerator:
 
         text = text.strip()
         if len(text) < 150:
+            log_warning(f"🔍 Réponse Gemini trop courte : «{text}»")
             raise Exception(f"Réponse Gemini trop courte ({len(text)} chars) — probablement un message d'erreur")
 
         return text.strip()
@@ -189,6 +190,7 @@ class RapportGenerator:
 
         # Log de diagnostic pour vérifier les données
         logger.debug(f"🔍 Prompt top5 : {top5_lines}")
+        logger.info(f"🔍 Données prompt — top5[0] : {top5_lines[0] if top5_lines else 'VIDE'}")
 
         return PROMPT_TEMPLATE.format(
             hippodrome=course.get('hippodrome', 'Inconnu'),
@@ -261,3 +263,4 @@ class RapportGenerator:
             + "\n".join(best_lines)
         )
         return summary
+                
