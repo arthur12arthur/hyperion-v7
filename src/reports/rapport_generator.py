@@ -87,25 +87,31 @@ class RapportGenerator:
         prompt = self._build_prompt(course, pronostic)
 
         for attempt in range(1, 4):
-                try:
-                    result = self._call_gemini(prompt, self.model)
-                    if result:
-                        log_success(f"✅ Rapport Gemini généré ({len(result)} chars)")
-                        return result
-                except Exception as e:
-                    err_str = str(e)
-                    is_quota = '429' in err_str or 'RESOURCE_EXHAUSTED' in err_str
+            try:
+                result = self._call_gemini(prompt, self.model)
+                if result:
+                    log_success(f"✅ Rapport Gemini généré ({len(result)} chars)")
+                    return result
+            except Exception as e:
+                err_str = str(e)
+                is_quota       = '429' in err_str or 'RESOURCE_EXHAUSTED' in err_str
+                is_unavailable = '503' in err_str or 'UNAVAILABLE' in err_str
 
-                    if is_quota:
-                        delay_match = re.search(r'retry[^\d]*(\d+)', err_str, re.IGNORECASE)
-                        wait_sec = int(delay_match.group(1)) + 2 if delay_match else 40
-                        log_warning(f"⚠️ Gemini tentative {attempt}/3 échouée — attente {wait_sec}s...")
-                        if attempt < 3:
-                            time.sleep(wait_sec)
-                    else:
-                        log_warning(f"⚠️ Gemini tentative {attempt}/3 échouée : {e}")
-                        if attempt < 3:
-                            time.sleep(3)
+                if is_quota:
+                    delay_match = re.search(r'retry[^\d]*(\d+)', err_str, re.IGNORECASE)
+                    wait_sec = int(delay_match.group(1)) + 2 if delay_match else 40
+                    log_warning(f"⚠️ Gemini tentative {attempt}/3 échouée — attente {wait_sec}s...")
+                    if attempt < 3:
+                        time.sleep(wait_sec)
+                elif is_unavailable:
+                    wait_sec = 20 * attempt  # 20s, 40s
+                    log_warning(f"⚠️ Gemini tentative {attempt}/3 échouée (surcharge) — attente {wait_sec}s...")
+                    if attempt < 3:
+                        time.sleep(wait_sec)
+                else:
+                    log_warning(f"⚠️ Gemini tentative {attempt}/3 échouée : {e}")
+                    if attempt < 3:
+                        time.sleep(3)
 
         log_warning("⚠️ Gemini indisponible — rapport fallback")
         return self._fallback_report(course, pronostic)
@@ -129,6 +135,10 @@ class RapportGenerator:
         text = response.text
         if not text or not text.strip():
             raise Exception("Réponse Gemini vide")
+
+        text = text.strip()
+        if len(text) < 150:
+            raise Exception(f"Réponse Gemini trop courte ({len(text)} chars) — probablement un message d'erreur")
 
         return text.strip()
 
