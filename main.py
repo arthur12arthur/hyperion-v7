@@ -67,11 +67,9 @@ class HyperionPipeline:
     def __init__(self):
         logger.info("Initialisation HyperionPipeline V7...")
 
-        # Scraper — critique
         self.scraper   = LONABScraper()
         self.extractor = GeminiExtractor()
 
-        # Modules d'analyse
         self.filtre            = HyperionFilter()
         self.scorer            = BaseScorer()
         self.monte_carlo       = MonteCarloSimulator()
@@ -80,18 +78,14 @@ class HyperionPipeline:
         self.hades             = HADESModule()
         self.ev_kelly          = EVKellyCalculator()
 
-        # Consensus externe — optionnel
         self.consensus_externe = ExternalConsensusBuilder() if EXTERNAL_CONSENSUS_AVAILABLE else None
 
-        # Rapports & Telegram
         self.rapport_gen = RapportGenerator()
         self.report_gen  = ReportGenerator()
         self.telegram    = TelegramBot()
 
-        # Base de données — optionnelle
         self.db = DatabaseManager() if DB_AVAILABLE else None
 
-        # Configuration pipeline
         self.max_courses            = config.get('pipeline.max_courses_par_jour', 20)
         self.use_external_consensus = config.get('pipeline.use_external_consensus', True)
         self.use_gemini_rapport     = config.get('pipeline.generate_rapport_gemini', True)
@@ -120,11 +114,9 @@ class HyperionPipeline:
             'results':       []
         }
 
-        # ── Étape 1 : Scraping LONAB ──────────────────────────────────────
         logger.info("Étape 1/12 : Téléchargement programme LONAB...")
         scraper_result = self._scrape_lonab(target_date)
 
-        # Erreur technique → alerte Telegram + arrêt code 2
         if scraper_result['status'] == 'unavailable':
             msg = f"❌ Scraper LONAB indisponible : {scraper_result['reason']}"
             log_error(msg)
@@ -135,7 +127,6 @@ class HyperionPipeline:
             self._save_local_json(summary, target_date)
             sys.exit(2)
 
-        # Pas de programme publié → fin propre
         if scraper_result['status'] == 'not_found':
             logger.info(f"ℹ️ Aucun programme LONAB publié pour {date_str}")
             self.telegram.send_message_sync(
@@ -144,7 +135,6 @@ class HyperionPipeline:
             self._save_local_json(summary, target_date)
             return summary
 
-        # Programme trouvé → on continue
         courses = scraper_result['courses'][:self.max_courses]
         summary['nb_courses'] = len(courses)
 
@@ -152,7 +142,6 @@ class HyperionPipeline:
             self.report_gen.build_start_message(len(courses), date_str, run_id)
         )
 
-        # ── Étapes 2–11 : Analyse de chaque course ───────────────────────
         all_results = []
 
         for i, course in enumerate(courses, 1):
@@ -172,7 +161,6 @@ class HyperionPipeline:
                 log_warning(f"Erreur course {course_id} : {e}")
                 summary['errors'].append(f"{course_id}: {str(e)[:100]}")
 
-        # ── Étape 12 : Résumé final ───────────────────────────────────────
         duree = time.time() - start_time
         summary['results']      = all_results
         summary['duration_sec'] = round(duree, 1)
@@ -198,12 +186,6 @@ class HyperionPipeline:
     # ══════════════════════════════════════════════════════════════════════
 
     def _scrape_lonab(self, target_date: date) -> Dict[str, Any]:
-        """
-        Retourne un dict typé :
-          status 'found'       → courses extraites et normalisées
-          status 'not_found'   → pas de programme ce jour
-          status 'unavailable' → erreur technique
-        """
         try:
             target_dt = datetime.combine(target_date, datetime.min.time())
             result    = self.scraper.get_program_status(date=target_dt)
@@ -214,7 +196,6 @@ class HyperionPipeline:
             if result.status == ScraperStatus.NOT_FOUND:
                 return {'status': 'not_found', 'reason': result.reason, 'courses': []}
 
-            # FOUND — extraction Gemini avec retry
             logger.info("Étape 2/12 : Extraction des données via Gemini...")
             raw_data = self.extractor.extract_with_fallback(result.pdf_path, max_retries=2)
 
@@ -225,7 +206,6 @@ class HyperionPipeline:
                     'courses': []
                 }
 
-            # Normaliser la structure Gemini → liste de courses pipeline
             courses = self._normalize_gemini_data(raw_data)
 
             if not courses:
@@ -243,20 +223,8 @@ class HyperionPipeline:
             return {'status': 'unavailable', 'reason': str(e), 'courses': []}
 
     def _normalize_gemini_data(self, raw_data: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """
-        Convertit la réponse Gemini en liste de courses normalisées.
-
-        Gemini retourne :
-          {"course": {...}, "partants": [...]}
-
-        Le pipeline attend une liste :
-          [{"id_course": "...", "hippodrome": "...", "chevaux": [...]}]
-
-        Gère les deux cas : objet unique ou liste de courses.
-        """
         courses = []
 
-        # Cas 1 : liste directe
         if isinstance(raw_data, list):
             for i, item in enumerate(raw_data, 1):
                 course = self._build_course_dict(item, index=i)
@@ -264,9 +232,7 @@ class HyperionPipeline:
                     courses.append(course)
             return courses
 
-        # Cas 2 : objet dict
         if isinstance(raw_data, dict):
-            # Sous-clé "courses" contenant une liste
             if 'courses' in raw_data and isinstance(raw_data['courses'], list):
                 for i, item in enumerate(raw_data['courses'], 1):
                     course = self._build_course_dict(item, index=i)
@@ -274,7 +240,6 @@ class HyperionPipeline:
                         courses.append(course)
                 return courses
 
-            # Structure simple {"course": {}, "partants": [...]}
             course = self._build_course_dict(raw_data, index=1)
             if course:
                 courses.append(course)
@@ -282,12 +247,7 @@ class HyperionPipeline:
         return courses
 
     def _build_course_dict(self, raw: Dict[str, Any], index: int) -> Optional[Dict[str, Any]]:
-        """
-        Construit un dict course normalisé depuis les données brutes Gemini.
-        Accepte {"course": {...}, "partants": [...]} ou directement les champs à plat.
-        """
         try:
-            # Extraire métadonnées de la course
             if 'course' in raw and isinstance(raw['course'], dict):
                 meta     = raw['course']
                 partants = raw.get('partants', [])
@@ -295,7 +255,6 @@ class HyperionPipeline:
                 meta     = raw
                 partants = raw.get('partants', raw.get('chevaux', []))
 
-            # Normaliser chaque partant en cheval pipeline
             chevaux = []
             for p in partants:
                 cheval = {
@@ -369,6 +328,20 @@ class HyperionPipeline:
         top5_final = self.meta_fusion.fuse(
             consensus_mc, consensus_borda, external_aggregation, simulations
         )
+
+        # ── Enrichissement top5 avec données originales ──────────────────
+        # top5_final ne contient que meta_score/nom/numero.
+        # On fusionne avec chevaux_scores pour récupérer cote, forme, score_global.
+        scores_par_numero = {ch['numero']: ch for ch in chevaux_scores}
+        for ch in top5_final:
+            original = scores_par_numero.get(ch['numero'], {})
+            ch.setdefault('cote',         original.get('cote'))
+            ch.setdefault('forme',        original.get('forme'))
+            ch.setdefault('score_global', original.get('score_global'))
+            ch.setdefault('age',          original.get('age'))
+            ch.setdefault('poids',        original.get('poids'))
+            ch.setdefault('jockey',       original.get('jockey'))
+        # ─────────────────────────────────────────────────────────────────
 
         # Étape 9 : HADES
         hades_result = self.hades.analyze(chevaux, consensus_mc, external_aggregation)
@@ -501,11 +474,6 @@ def main():
     pipeline = HyperionPipeline()
     result   = pipeline.run(target_date)
 
-    # Codes de sortie :
-    #   0 → succès (avec ou sans courses)
-    #   1 → erreurs métier partielles
-    #   2 → scraper LONAB indisponible (erreur technique critique)
-    #   3 → import impossible au démarrage (dépendance manquante)
     if result['errors'] and result['nb_pronostics'] == 0:
         sys.exit(1)
     sys.exit(0)
