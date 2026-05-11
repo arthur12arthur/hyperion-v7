@@ -119,25 +119,60 @@ class ExternalConsensusBuilder:
 
         log_processing(f"🔍 Recherche : {query}")
 
-        try:
-            prompt = self._build_extraction_prompt(query)
+        # Modèles par ordre de priorité (fallback si quota épuisé)
+        models_fallback = [
+            self.model_name,          # gemini-2.5-flash (principal)
+            'gemini-2.0-flash',       # fallback 1
+            'gemini-1.5-flash',       # fallback 2
+        ]
+        # Dédoublonner si model_name est déjà dans la liste
+        seen = set()
+        models_fallback = [m for m in models_fallback if not (m in seen or seen.add(m))]
 
-            # Activer Google Search grounding
-            response = self.client.models.generate_content(
-                model=self.model_name,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    tools=[types.Tool(google_search=types.GoogleSearch())],
-                    temperature=0.1,
-                    max_output_tokens=2000,
-                )
-            )
+        prompt = self._build_extraction_prompt(query)
 
-            return response.text
+        for model in models_fallback:
+            max_attempts = 2
+            for attempt in range(1, max_attempts + 1):
+                try:
+                    response = self.client.models.generate_content(
+                        model=model,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(
+                            tools=[types.Tool(google_search=types.GoogleSearch())],
+                            temperature=0.1,
+                            max_output_tokens=2000,
+                        )
+                    )
 
-        except Exception as e:
-            log_error(f"❌ Erreur Gemini Search : {e}")
-            return None
+                    # Guard : réponse vide
+                    text = response.text if response.text else None
+                    if not text or not text.strip():
+                        log_warning(f"⚠️ Réponse vide ({model})")
+                        return None
+
+                    return text
+
+                except Exception as e:
+                    err_str = str(e)
+                    is_quota = '429' in err_str or 'RESOURCE_EXHAUSTED' in err_str
+
+                    if is_quota:
+                        # Extraire retryDelay depuis le message d'erreur
+                        delay_match = re.search(r'retry[^\d]*(\d+)', err_str, re.IGNORECASE)
+                        wait_sec    = int(delay_match.group(1)) + 2 if delay_match else 40
+
+                        if attempt < max_attempts:
+                            log_warning(f"⚠️ Quota {model} — attente {wait_sec}s avant retry...")
+                            time.sleep(wait_sec)
+                        else:
+                            log_warning(f"⚠️ Quota épuisé sur {model} — passage au modèle suivant")
+                    else:
+                        log_error(f"❌ Erreur Gemini Search ({model}) : {e}")
+                        return None  # Erreur non-quota → inutile de retry
+
+        log_error("❌ Tous les modèles Gemini ont échoué (quota épuisé)")
+        return None
 
     def _build_extraction_prompt(self, query: str) -> str:
         """Construit prompt extraction pronostics"""
@@ -208,7 +243,7 @@ Effectue la recherche et retourne le JSON.
 
             text = text.strip()
 
-            # Vérification : le texte contient-il un JSON ?
+            # Guard : texte vide ou sans structure JSON
             if not text or ('{' not in text and '[' not in text):
                 log_warning("⚠️ Réponse externe sans JSON — aucune source disponible")
                 return []
