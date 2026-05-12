@@ -1,12 +1,15 @@
 """
 Hyperion V7 - Scraper PDF LONAB
 Téléchargement programme hippique depuis https://lonab.bf/programme-pmub
+
+CORRECTION : Ajout pattern DD-MM_YYYY (ex: 12-05_2026) observé sur le site
+             + suppression du fallback mois/année qui causait des PDF erronés
 """
 
 import requests
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Optional, Tuple, List
 from enum import Enum
 import time
 
@@ -52,15 +55,15 @@ class LONABScraper:
         self.headers = {
             'User-Agent': config.get(
                 'scraper.user_agent',
-                'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 '
-                '(KHTML, like Gecko) Chrome/124.0 Safari/537.36'
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+                '(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
             ),
             'Accept':          'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
             'Accept-Language': 'fr-FR,fr;q=0.9',
+            'Referer':         'https://lonab.bf/',
             'Connection':      'keep-alive',
         }
 
-        # ── CORRECTION : forcer Path() quelle que soit la valeur retournée par config ──
         self.cache_dir = Path(config.get_path('data/cache'))
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -160,7 +163,7 @@ class LONABScraper:
 
             except requests.exceptions.RequestException as e:
                 log_error(f"Erreur réseau page index : {e}")
-                return None  # erreur réseau dure → inutile de retenter
+                return None
 
             if attempt < self.retry_attempts:
                 time.sleep(self.retry_delay)
@@ -171,53 +174,75 @@ class LONABScraper:
     #  EXTRACTION LIEN PDF PAR DATE
     # ════════════════════════════════════════════════════════════════════
 
+    def _build_date_patterns(self, date: datetime) -> List[str]:
+        """
+        Construit tous les patterns de date possibles observés sur LONAB.
+
+        Exemples réels observés sur le site :
+          JH_PMUB_DU_13-05-2026.pdf     → pattern : 13-05-2026  (standard)
+          JH_PMUB_DU_12-05_2026_0.pdf   → pattern : 12-05_2026  ← BUG CORRIGÉ
+          JH_PMU_DU_11-05-2026.pdf      → pattern : 11-05-2026
+          JH_PMU_DU_DU_07-05-2026.pdf   → pattern : 07-05-2026
+          JH-PMU-DU_06-05-2026.pdf      → pattern : 06-05-2026
+          JH_PMUB_DU_05-05_2026.pdf     → pattern : 05-05_2026
+        """
+        dd   = date.strftime('%d')
+        mm   = date.strftime('%m')
+        yyyy = date.strftime('%Y')
+
+        return [
+            f"{dd}-{mm}-{yyyy}",   # 12-05-2026  (séparateurs tirets — standard)
+            f"{dd}-{mm}_{yyyy}",   # 12-05_2026  (tiret day-month, underscore avant année)
+            f"{dd}_{mm}_{yyyy}",   # 12_05_2026  (tout underscores)
+            f"{dd}_{mm}-{yyyy}",   # 12_05-2026  (variante mixte inverse)
+        ]
+
     def _find_pdf_url_for_date(self, html: str, date: datetime) -> Optional[str]:
         """
-        Cherche dans le HTML le lien PDF correspondant à la date.
+        Cherche dans le HTML le lien PDF correspondant EXACTEMENT à la date.
 
-        Gère les variantes de nommage observées sur LONAB :
-          JH_PMU_DU_10-05-2026.pdf
-          JH_PMU_DU_DU_07-05-2026.pdf
-          JH-PMU-DU_06-05-2026.pdf
-          JH_PMUB_DU_05-05_2026.pdf
+        IMPORTANT : le fallback "même mois/année" a été supprimé car il causait
+        des téléchargements de PDF d'une autre date (ex: demain au lieu d'aujourd'hui).
+        Si aucun pattern exact ne correspond → retourne None (NOT_FOUND propre).
         """
         from bs4 import BeautifulSoup
         from urllib.parse import urljoin
 
         try:
-            soup      = BeautifulSoup(html, 'html.parser')
-            date_str  = date.strftime('%d-%m-%Y')  # ex : 10-05-2026
-            date_str2 = date.strftime('%d_%m_%Y')  # ex : 10_05_2026
+            soup     = BeautifulSoup(html, 'html.parser')
+            patterns = self._build_date_patterns(date)
 
-            best_url      = None
-            fallback_urls = []
-
+            # Collecter tous les liens PDF de la page
+            all_pdf_links = []
             for tag in soup.find_all(['a', 'iframe', 'embed', 'object']):
                 href = tag.get('href') or tag.get('src') or tag.get('data') or ''
                 if '.pdf' not in href.lower():
                     continue
-
                 full_url = urljoin(self.BASE_SITE, href)
+                all_pdf_links.append(full_url)
 
-                # Correspondance exacte sur le jour
-                if date_str in href or date_str2 in href:
-                    best_url = full_url
-                    logger.info(f"✅ Lien PDF exact trouvé : {full_url}")
-                    break
+            logger.info(f"🔍 {len(all_pdf_links)} lien(s) PDF trouvé(s) sur la page LONAB")
 
-                # Correspondance partielle (même mois/année) → fallback
-                month_year  = date.strftime('%m-%Y')
-                month_year2 = date.strftime('%m_%Y')
-                if month_year in href or month_year2 in href:
-                    fallback_urls.append(full_url)
+            # Debug : afficher tous les liens disponibles
+            for url in all_pdf_links:
+                logger.info(f"   Disponible : {url}")
 
-            if best_url:
-                return best_url
+            # Chercher correspondance EXACTE sur la date (tous patterns)
+            for url in all_pdf_links:
+                for pattern in patterns:
+                    if pattern in url:
+                        logger.info(
+                            f"✅ PDF exact pour {date.strftime('%d/%m/%Y')} "
+                            f"(pattern '{pattern}') : {url}"
+                        )
+                        return url
 
-            if fallback_urls:
-                log_warning(f"Pas de correspondance exacte — fallback sur : {fallback_urls[0]}")
-                return fallback_urls[0]
-
+            # Aucune correspondance exacte — log clair, pas de fallback
+            log_warning(
+                f"⚠️ Aucun PDF exact pour {date.strftime('%d/%m/%Y')}.\n"
+                f"   Patterns testés : {patterns}\n"
+                f"   Liens disponibles : {all_pdf_links}"
+            )
             return None
 
         except Exception as e:
@@ -244,17 +269,21 @@ class LONABScraper:
                     logger.debug(f"HTTP {resp.status_code} pour {url}")
                     return None
 
-                content_type = resp.headers.get('Content-Type', '').lower()
-                if 'pdf' not in content_type:
-                    logger.debug(f"Content-Type inattendu : {content_type}")
+                content = resp.content
+
+                # Vérifier taille minimale (évite pages d'erreur HTML déguisées en 200)
+                if len(content) < 5000:
+                    log_warning(f"⚠️ Fichier trop petit ({len(content)} octets) — probablement une erreur")
                     return None
 
-                pdf_path = self._save_pdf(resp.content, date)
+                pdf_path = self._save_pdf(content, date)
 
                 if self._validate_pdf(pdf_path):
+                    log_success(f"✅ PDF téléchargé ({len(content)} octets) : {url}")
                     return pdf_path
 
                 pdf_path.unlink(missing_ok=True)
+                log_warning(f"⚠️ PDF invalide après validation : {url}")
                 return None
 
             except requests.exceptions.Timeout:
@@ -281,16 +310,13 @@ class LONABScraper:
 
     def _validate_pdf(self, pdf_path: Path) -> bool:
         try:
-            # Taille minimum
             if pdf_path.stat().st_size < 1024:
                 return False
 
-            # Magic bytes PDF
             with open(pdf_path, 'rb') as f:
                 if f.read(4) != b'%PDF':
                     return False
 
-            # Lecture PyPDF2 (non bloquante)
             try:
                 from PyPDF2 import PdfReader
                 reader = PdfReader(pdf_path)
