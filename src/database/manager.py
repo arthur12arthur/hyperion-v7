@@ -9,16 +9,30 @@ from pathlib import Path
 import hashlib
 import json
 
-from sqlalchemy import create_engine, func, and_, or_
-from sqlalchemy.orm import sessionmaker, Session
-from sqlalchemy.pool import StaticPool
+# ── Guard import SQLAlchemy ──────────────────────────────────────────────────
+# Permet un diagnostic clair si sqlalchemy n'est pas installé
+try:
+    from sqlalchemy import create_engine, func, and_, or_
+    from sqlalchemy.orm import sessionmaker, Session
+    from sqlalchemy.pool import StaticPool
+    _SQLALCHEMY_AVAILABLE = True
+except ImportError as _sqla_err:
+    _SQLALCHEMY_AVAILABLE = False
+    _SQLA_ERROR = str(_sqla_err)
 
-from .models import (
-    Base, Course, Cheval, Prediction, ResultatReel,
-    PerformanceModele, SignalManipulation, CacheSimulation
-)
 from ..utils.config import config
 from ..utils.logger import logger, log_success, log_error, log_warning
+
+# ── Guard import models ──────────────────────────────────────────────────────
+try:
+    from .models import (
+        Base, Course, Cheval, Prediction, ResultatReel,
+        PerformanceModele, SignalManipulation, CacheSimulation
+    )
+    _MODELS_AVAILABLE = True
+except ImportError as _models_err:
+    _MODELS_AVAILABLE = False
+    _MODELS_ERROR = str(_models_err)
 
 
 class DatabaseManager:
@@ -26,6 +40,20 @@ class DatabaseManager:
 
     def __init__(self, db_path: Optional[str] = None):
 
+        # ── Vérifications préalables ─────────────────────────────────────────
+        if not _SQLALCHEMY_AVAILABLE:
+            raise ImportError(
+                f"SQLAlchemy non disponible : {_SQLA_ERROR}\n"
+                "→ Exécutez : pip install sqlalchemy"
+            )
+
+        if not _MODELS_AVAILABLE:
+            raise ImportError(
+                f"Modèles ORM non disponibles : {_MODELS_ERROR}\n"
+                "→ Vérifiez src/database/models.py"
+            )
+
+        # ── Initialisation DB ────────────────────────────────────────────────
         if db_path is None:
             db_path = config.get('database.sqlite.path', 'data/hyperion_v7.db')
 
@@ -59,10 +87,6 @@ class DatabaseManager:
     # ========================================
 
     def save_pronostic(self, result: Dict[str, Any], target_date) -> None:
-        """
-        Sauvegarde complète d'un résultat pipeline dans la DB.
-        Appelé par HyperionPipeline._save_to_db()
-        """
         course_data = result.get('course', {})
         top5_final  = result.get('top5_final', [])
         hades       = result.get('hades', {})
@@ -149,7 +173,6 @@ class DatabaseManager:
     ) -> Course:
 
         session = self.get_session()
-
         try:
             existing = session.query(Course).filter_by(course_id=course_id).first()
             if existing:
@@ -167,14 +190,11 @@ class DatabaseManager:
                 source_pdf_url = source_pdf_url,
                 pdf_path       = pdf_path
             )
-
             session.add(course)
             session.commit()
             session.refresh(course)
-
             log_success(f"Course créée : {course_id}")
             return course
-
         except Exception as e:
             session.rollback()
             log_error(f"Erreur création course : {e}")
@@ -212,30 +232,14 @@ class DatabaseManager:
     # CHEVAUX
     # ========================================
 
-    def create_cheval(
-        self,
-        course_id: int,
-        numero: int,
-        nom: str,
-        **kwargs
-    ) -> Cheval:
-
+    def create_cheval(self, course_id: int, numero: int, nom: str, **kwargs) -> Cheval:
         session = self.get_session()
-
         try:
-            cheval = Cheval(
-                course_id=course_id,
-                numero=numero,
-                nom=nom,
-                **kwargs
-            )
-
+            cheval = Cheval(course_id=course_id, numero=numero, nom=nom, **kwargs)
             session.add(cheval)
             session.commit()
             session.refresh(cheval)
-
             return cheval
-
         except Exception as e:
             session.rollback()
             log_error(f"Erreur création cheval {numero} : {e}")
@@ -244,21 +248,13 @@ class DatabaseManager:
             session.close()
 
     def bulk_create_chevaux(self, course_id: int, chevaux_data: List[Dict]) -> List[Cheval]:
-
         session = self.get_session()
-
         try:
-            chevaux = []
-            for data in chevaux_data:
-                cheval = Cheval(course_id=course_id, **data)
-                chevaux.append(cheval)
-
+            chevaux = [Cheval(course_id=course_id, **data) for data in chevaux_data]
             session.bulk_save_objects(chevaux, return_defaults=True)
             session.commit()
-
             log_success(f"{len(chevaux)} chevaux créés pour course {course_id}")
             return chevaux
-
         except Exception as e:
             session.rollback()
             log_error(f"Erreur création batch chevaux : {e}")
@@ -267,7 +263,6 @@ class DatabaseManager:
             session.close()
 
     def get_chevaux_by_course(self, course_id: int, filtres: bool = False) -> List[Cheval]:
-
         session = self.get_session()
         try:
             query = session.query(Cheval).filter_by(course_id=course_id)
@@ -278,20 +273,15 @@ class DatabaseManager:
             session.close()
 
     def update_cheval_scores(self, cheval_id: int, scores: Dict[str, float]):
-
         session = self.get_session()
-
         try:
             cheval = session.query(Cheval).get(cheval_id)
             if not cheval:
                 raise ValueError(f"Cheval {cheval_id} introuvable")
-
             for key, value in scores.items():
                 if hasattr(cheval, key):
                     setattr(cheval, key, value)
-
             session.commit()
-
         except Exception as e:
             session.rollback()
             log_error(f"Erreur update scores cheval {cheval_id} : {e}")
@@ -311,9 +301,7 @@ class DatabaseManager:
         version_hyperion: str,
         **kwargs
     ) -> Prediction:
-
         session = self.get_session()
-
         try:
             prediction = Prediction(
                 course_id        = course_id,
@@ -322,14 +310,11 @@ class DatabaseManager:
                 version_hyperion = version_hyperion,
                 **kwargs
             )
-
             session.add(prediction)
             session.commit()
             session.refresh(prediction)
-
             log_success(f"Prédiction créée pour course {course_id}")
             return prediction
-
         except Exception as e:
             session.rollback()
             log_error(f"Erreur création prédiction : {e}")
@@ -382,9 +367,7 @@ class DatabaseManager:
         top3: List[int],
         **kwargs
     ) -> ResultatReel:
-
         session = self.get_session()
-
         try:
             existing = session.query(ResultatReel).filter_by(course_id=course_id).first()
             if existing:
@@ -399,14 +382,11 @@ class DatabaseManager:
                 top3           = top3,
                 **kwargs
             )
-
             session.add(resultat)
             session.commit()
             session.refresh(resultat)
-
             log_success(f"Résultat réel créé pour course {course_id}")
             return resultat
-
         except Exception as e:
             session.rollback()
             log_error(f"Erreur création résultat : {e}")
@@ -434,9 +414,7 @@ class DatabaseManager:
         message: str,
         **kwargs
     ) -> SignalManipulation:
-
         session = self.get_session()
-
         try:
             signal = SignalManipulation(
                 course_id     = course_id,
@@ -446,13 +424,10 @@ class DatabaseManager:
                 message       = message,
                 **kwargs
             )
-
             session.add(signal)
             session.commit()
             session.refresh(signal)
-
             return signal
-
         except Exception as e:
             session.rollback()
             log_error(f"Erreur création signal HADES : {e}")
@@ -461,11 +436,8 @@ class DatabaseManager:
             session.close()
 
     def get_signaux_by_course(
-        self,
-        course_id: int,
-        niveau: Optional[str] = None
+        self, course_id: int, niveau: Optional[str] = None
     ) -> List[SignalManipulation]:
-
         session = self.get_session()
         try:
             query = session.query(SignalManipulation).filter_by(course_id=course_id)
@@ -486,9 +458,7 @@ class DatabaseManager:
         nb_simulations: int,
         variance_std: float
     ) -> Optional[CacheSimulation]:
-
         session = self.get_session()
-
         try:
             hash_input  = f"{course_id}_{json.dumps(scoring_config, sort_keys=True)}"
             course_hash = hashlib.sha256(hash_input.encode()).hexdigest()
@@ -507,7 +477,6 @@ class DatabaseManager:
                 session.commit()
 
             return None
-
         finally:
             session.close()
 
@@ -522,31 +491,26 @@ class DatabaseManager:
         variance_std: float,
         ttl_hours: int = 24
     ) -> CacheSimulation:
-
         session = self.get_session()
-
         try:
             hash_input  = f"{course_id}_{json.dumps(scoring_config, sort_keys=True)}"
             course_hash = hashlib.sha256(hash_input.encode()).hexdigest()
             expires_at  = datetime.utcnow() + timedelta(hours=ttl_hours)
 
             cache = CacheSimulation(
-                course_id_hash = course_hash,
-                seed           = seed,
+                course_id_hash   = course_hash,
+                seed             = seed,
                 simulations_json = simulations_json,
-                stats_json     = stats_json,
-                nb_simulations = nb_simulations,
-                variance_std   = variance_std,
-                expires_at     = expires_at
+                stats_json       = stats_json,
+                nb_simulations   = nb_simulations,
+                variance_std     = variance_std,
+                expires_at       = expires_at
             )
-
             session.add(cache)
             session.commit()
             session.refresh(cache)
-
             logger.info(f"✅ Cache simulation sauvegardé : {course_hash[:8]}...")
             return cache
-
         except Exception as e:
             session.rollback()
             log_error(f"Erreur sauvegarde cache : {e}")
@@ -555,18 +519,14 @@ class DatabaseManager:
             session.close()
 
     def clean_expired_caches(self):
-
         session = self.get_session()
         try:
             deleted = session.query(CacheSimulation).filter(
                 CacheSimulation.expires_at < datetime.utcnow()
             ).delete()
-
             session.commit()
-
             if deleted > 0:
                 log_success(f"{deleted} caches expirés nettoyés")
-
         except Exception as e:
             session.rollback()
             log_error(f"Erreur nettoyage caches : {e}")
@@ -578,31 +538,21 @@ class DatabaseManager:
     # ========================================
 
     def calculate_backtest_metrics(
-        self,
-        date_debut: datetime,
-        date_fin: datetime
+        self, date_debut: datetime, date_fin: datetime
     ) -> Dict[str, Any]:
-
         session = self.get_session()
-
         try:
             courses = session.query(Course).join(Prediction).join(ResultatReel).filter(
-                and_(
-                    Course.date >= date_debut,
-                    Course.date <= date_fin
-                )
+                and_(Course.date >= date_debut, Course.date <= date_fin)
             ).all()
 
             if not courses:
-                return {
-                    'nb_courses': 0,
-                    'message': 'Aucune course avec résultats sur cette période'
-                }
+                return {'nb_courses': 0, 'message': 'Aucune course avec résultats sur cette période'}
 
-            nb_courses             = len(courses)
-            nb_top3_correct        = 0
-            nb_top5_correct        = 0
-            nb_gagnant_correct     = 0
+            nb_courses                = len(courses)
+            nb_top3_correct           = 0
+            nb_top5_correct           = 0
+            nb_gagnant_correct        = 0
             precisions_positionnelles = {1: 0, 2: 0, 3: 0}
 
             for course in courses:
@@ -625,26 +575,20 @@ class DatabaseManager:
 
             return {
                 'nb_courses':           nb_courses,
-                'precision_top3':       nb_top3_correct       / nb_courses,
-                'precision_top5':       nb_top5_correct       / nb_courses,
-                'precision_gagnant':    nb_gagnant_correct    / nb_courses,
+                'precision_top3':       nb_top3_correct    / nb_courses,
+                'precision_top5':       nb_top5_correct    / nb_courses,
+                'precision_gagnant':    nb_gagnant_correct / nb_courses,
                 'precision_position_1': precisions_positionnelles[1] / nb_courses,
                 'precision_position_2': precisions_positionnelles[2] / nb_courses,
                 'precision_position_3': precisions_positionnelles[3] / nb_courses,
             }
-
         finally:
             session.close()
 
     def save_performance_modele(
-        self,
-        date_debut: datetime,
-        date_fin: datetime,
-        metrics: Dict[str, Any]
+        self, date_debut: datetime, date_fin: datetime, metrics: Dict[str, Any]
     ) -> PerformanceModele:
-
         session = self.get_session()
-
         try:
             perf = PerformanceModele(
                 date_debut           = date_debut,
@@ -659,14 +603,11 @@ class DatabaseManager:
                 roi_simule           = metrics.get('roi_simule'),
                 details_json         = metrics
             )
-
             session.add(perf)
             session.commit()
             session.refresh(perf)
-
             log_success(f"Performance modèle sauvegardée : {date_debut.date()} → {date_fin.date()}")
             return perf
-
         except Exception as e:
             session.rollback()
             log_error(f"Erreur sauvegarde performance : {e}")
@@ -693,7 +634,6 @@ class DatabaseManager:
             session.close()
 
     def backup_database(self, backup_dir: Optional[str] = None):
-
         import shutil
 
         if backup_dir is None:
@@ -709,12 +649,10 @@ class DatabaseManager:
             shutil.copy2(self.db_path, backup_file)
             log_success(f"Backup créé : {backup_file}")
             self._clean_old_backups(backup_path)
-
         except Exception as e:
             log_error(f"Erreur création backup : {e}")
 
     def _clean_old_backups(self, backup_dir: Path):
-
         retention_days = config.get('database.backup.retention_days', 90)
         date_limite    = datetime.utcnow() - timedelta(days=retention_days)
 
