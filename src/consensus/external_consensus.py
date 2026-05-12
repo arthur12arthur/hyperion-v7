@@ -21,40 +21,22 @@ class ExternalConsensusBuilder:
     """Collecteur pronostics externes via Gemini Search"""
 
     def __init__(self):
-        """Initialise le builder"""
-
         api_key = config.get_env('GEMINI_API_KEY')
         if not api_key:
             raise ValueError("GEMINI_API_KEY manquante")
 
-        # Nouveau client unifié
         self.client = genai.Client(api_key=api_key)
 
-        # Paramètres
-        self.model_name = config.get('consensus_external.gemini_search.model', 'gemini-2.5-flash')
-        self.timeout    = config.get('consensus_external.gemini_search.timeout_seconds', 45)
+        self.model_name  = config.get('consensus_external.gemini_search.model', 'gemini-2.5-flash')
+        self.timeout     = config.get('consensus_external.gemini_search.timeout_seconds', 45)
         self.max_sources = config.get('consensus_external.gemini_search.max_sources', 7)
 
-        # Sources configurées
-        self.sources_config   = config.get('consensus_external.sources', [])
-        self.sources_enabled  = [s for s in self.sources_config if s.get('enabled', True)]
+        self.sources_config  = config.get('consensus_external.sources', [])
+        self.sources_enabled = [s for s in self.sources_config if s.get('enabled', True)]
 
         logger.info(f"✅ Consensus externe : {len(self.sources_enabled)} sources configurées")
 
-    def collect_external_pronostics(
-        self,
-        course_info: Dict[str, Any]
-    ) -> Dict[str, Any]:
-        """
-        Collecte pronostics externes via Gemini Search
-
-        Args:
-            course_info: Infos course (nom, hippodrome, date)
-
-        Returns:
-            Dict {'sources': [...], 'aggregation': {...}}
-        """
-
+    def collect_external_pronostics(self, course_info: Dict[str, Any]) -> Dict[str, Any]:
         nom_course = course_info.get('id_course') or course_info.get('nom', '')
         hippodrome = course_info.get('hippodrome', '')
         date       = course_info.get('date', '')
@@ -85,17 +67,8 @@ class ExternalConsensusBuilder:
             log_error(f"❌ Erreur collecte externe : {e}")
             return {'sources': [], 'aggregation': {}}
 
-    def _build_search_query(
-        self,
-        nom_course: str,
-        hippodrome: str,
-        date: str
-    ) -> str:
-        """Construit requête recherche"""
-
-        # Prendre la partie après le dernier tiret (ex: "4+1 DU ... - SUPER HANDICAP" → "SUPER HANDICAP")
+    def _build_search_query(self, nom_course: str, hippodrome: str, date: str) -> str:
         nom_simple = nom_course.split('-')[-1].strip() if '-' in nom_course else nom_course
-        # Limiter à 5 mots pour une requête propre
         nom_simple = ' '.join(nom_simple.split()[:5])
 
         try:
@@ -106,26 +79,56 @@ class ExternalConsensusBuilder:
 
         return f"pronostic {nom_simple} {hippodrome} {date_fr} turf PMU"
 
+    # ──────────────────────────────────────────────────────────────────
+    #  CORRECTIF PRINCIPAL : extraction texte robuste depuis Gemini
+    # ──────────────────────────────────────────────────────────────────
+    def _extract_text_from_response(self, response) -> Optional[str]:
+        """
+        Extrait le texte d'une réponse Gemini de manière robuste.
+
+        Avec le tool google_search, response.text peut être None car le modèle
+        utilise des tool_use blocks. On parcourt tous les parts pour collecter
+        le texte réel.
+        """
+        # Cas 1 : .text disponible directement (réponse sans tool call)
+        try:
+            if response.text and response.text.strip():
+                return response.text.strip()
+        except Exception:
+            pass
+
+        # Cas 2 : parcours des candidates → content → parts
+        try:
+            candidates = response.candidates or []
+            text_parts = []
+
+            for candidate in candidates:
+                content = getattr(candidate, 'content', None)
+                if not content:
+                    continue
+                parts = getattr(content, 'parts', []) or []
+                for part in parts:
+                    # Part texte pur
+                    part_text = getattr(part, 'text', None)
+                    if part_text and part_text.strip():
+                        text_parts.append(part_text.strip())
+
+            if text_parts:
+                return '\n'.join(text_parts)
+
+        except Exception as e:
+            log_warning(f"⚠️ Impossible d'extraire les parts : {e}")
+
+        return None
+
     def _call_gemini_search(self, query: str) -> Optional[str]:
-        """
-        Appelle Gemini avec outil Google Search (nouveau SDK)
-
-        Args:
-            query: Requête recherche
-
-        Returns:
-            Réponse texte ou None
-        """
-
         log_processing(f"🔍 Recherche : {query}")
 
-        # Modèles par ordre de priorité (fallback si quota épuisé)
         models_fallback = [
-            self.model_name,          # gemini-2.5-flash (principal)
-            'gemini-2.0-flash',       # fallback 1
-            'gemini-1.5-flash',       # fallback 2
+            self.model_name,
+            'gemini-2.0-flash',
+            'gemini-1.5-flash',
         ]
-        # Dédoublonner si model_name est déjà dans la liste
         seen = set()
         models_fallback = [m for m in models_fallback if not (m in seen or seen.add(m))]
 
@@ -145,11 +148,13 @@ class ExternalConsensusBuilder:
                         )
                     )
 
-                    # Guard : réponse vide
-                    text = response.text if response.text else None
-                    if not text or not text.strip():
-                        log_warning(f"⚠️ Réponse vide ({model})")
-                        return None
+                    # ── CORRECTIF : extraction robuste au lieu de response.text direct ──
+                    text = self._extract_text_from_response(response)
+
+                    if not text:
+                        log_warning(f"⚠️ Réponse vide ou sans texte ({model})")
+                        # Ne pas retourner None immédiatement : essayer le modèle suivant
+                        break
 
                     return text
 
@@ -158,7 +163,6 @@ class ExternalConsensusBuilder:
                     is_quota = '429' in err_str or 'RESOURCE_EXHAUSTED' in err_str
 
                     if is_quota:
-                        # Extraire retryDelay depuis le message d'erreur
                         delay_match = re.search(r'retry[^\d]*(\d+)', err_str, re.IGNORECASE)
                         wait_sec    = int(delay_match.group(1)) + 2 if delay_match else 40
 
@@ -171,28 +175,26 @@ class ExternalConsensusBuilder:
                         log_error(f"❌ Erreur Gemini Search ({model}) : {e}")
                         return None  # Erreur non-quota → inutile de retry
 
-        log_error("❌ Tous les modèles Gemini ont échoué (quota épuisé)")
+        log_error("❌ Tous les modèles Gemini ont échoué")
         return None
 
     def _build_extraction_prompt(self, query: str) -> str:
-        """Construit prompt extraction pronostics"""
-
         sources_names = [s['name'] for s in self.sources_enabled]
 
-        prompt = f"""
+        return f"""
 Tu es un expert en collecte de pronostics hippiques.
 
 Recherche sur le web les pronostics pour cette course :
 "{query}"
 
 **SOURCES À CONSULTER EN PRIORITÉ :**
-{', '.join(sources_names)}
+{', '.join(sources_names) if sources_names else 'Equidia, Paris-Turf, Geny, Cheval-FR, Turfoo'}
 
 **INSTRUCTIONS :**
 1. Cherche les pronostics publiés par les sites experts
 2. Extrais le TOP 5 de chaque source trouvée
 3. Note l'URL de la source
-4. Retourne UNIQUEMENT un JSON structuré
+4. Retourne UNIQUEMENT un JSON structuré, sans backticks ni commentaires
 
 **FORMAT JSON ATTENDU :**
 {{
@@ -201,53 +203,49 @@ Recherche sur le web les pronostics pour cette course :
       "nom": "Equidia",
       "url": "https://...",
       "top5": [7, 4, 11, 2, 9]
-    }},
-    {{
-      "nom": "Paris-Turf",
-      "url": "https://...",
-      "top5": [4, 7, 2, 11, 1]
     }}
   ]
 }}
 
 **RÈGLES :**
-- Les numéros dans top5 doivent être des entiers (pas de noms)
-- Si un site donne moins de 5 chevaux, note seulement ceux disponibles
-- Si aucun pronostic trouvé, retourne {{"sources": []}}
+- Les numéros dans top5 doivent être des entiers
+- Si aucun pronostic trouvé : {{"sources": []}}
 - Maximum {self.max_sources} sources
-- Pas de commentaires dans le JSON, pas de virgules trailing
-
-Effectue la recherche et retourne le JSON.
+- Pas de virgules trailing dans le JSON
 """
-        return prompt
 
+    # ──────────────────────────────────────────────────────────────────
+    #  CORRECTIF SECONDAIRE : parsing JSON plus tolérant
+    # ──────────────────────────────────────────────────────────────────
     def _parse_search_results(self, response_text: str) -> List[Dict[str, Any]]:
-        """Parse réponse Gemini en liste sources (avec nettoyage robuste)"""
+        """Parse la réponse Gemini avec nettoyage robuste."""
+
+        if not response_text or not response_text.strip():
+            log_warning("⚠️ Réponse externe vide — aucune source disponible")
+            return []
 
         try:
             text = response_text.strip()
 
-            # 1. Supprimer les caractères de contrôle illégaux (hors \t \n \r)
+            # 1. Supprimer les caractères de contrôle illégaux
             text = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', '', text)
 
-            # 2. Extraire le bloc JSON (avec ou sans backticks)
-            json_match = re.search(r'```(?:json)?\s*(\{.*?\}|\[.*?\])\s*```', text, re.DOTALL)
-            if json_match:
-                text = json_match.group(1)
+            # 2. Supprimer les backticks markdown (```json ... ```)
+            text = re.sub(r'```(?:json)?\s*', '', text)
+            text = re.sub(r'```', '', text)
+
+            # 3. Extraire le bloc JSON entre { et }
+            start = text.find('{')
+            end   = text.rfind('}')
+            if start != -1 and end != -1 and start < end:
+                text = text[start:end + 1]
             else:
-                # Fallback : extraire entre le premier { et le dernier }
-                start = text.find('{')
-                end   = text.rfind('}')
-                if start != -1 and end != -1 and start < end:
-                    text = text[start:end + 1]
+                log_warning("⚠️ Aucun bloc JSON trouvé dans la réponse externe")
+                return []
 
             text = text.strip()
 
-            # Guard : texte vide ou sans structure JSON
-            if not text or ('{' not in text and '[' not in text):
-                log_warning("⚠️ Réponse externe sans JSON — aucune source disponible")
-                return []
-
+            # 4. Tentative de parsing
             data    = json.loads(text)
             sources = data.get('sources', [])
 
@@ -256,27 +254,32 @@ Effectue la recherche et retourne le JSON.
                 if 'nom' in source and 'top5' in source:
                     top5 = source['top5']
                     if isinstance(top5, list) and len(top5) > 0:
-                        sources_valid.append({
-                            'source': source['nom'],
-                            'url':    source.get('url', ''),
-                            'top5':   top5
-                        })
+                        # S'assurer que les éléments sont bien des entiers
+                        top5_int = []
+                        for item in top5:
+                            try:
+                                top5_int.append(int(item))
+                            except (ValueError, TypeError):
+                                pass
+                        if top5_int:
+                            sources_valid.append({
+                                'source': source['nom'],
+                                'url':    source.get('url', ''),
+                                'top5':   top5_int
+                            })
 
             return sources_valid
 
         except json.JSONDecodeError as e:
             log_error(f"❌ Erreur parsing JSON externe : {e}")
+            # Log des 200 premiers chars pour debug
+            log_warning(f"   Début réponse : {response_text[:200]!r}")
             return []
         except Exception as e:
             log_error(f"❌ Erreur inattendue parsing : {e}")
             return []
 
-    def _aggregate_external_sources(
-        self,
-        sources: List[Dict[str, Any]]
-    ) -> Dict[str, Any]:
-        """Agrège pronostics externes"""
-
+    def _aggregate_external_sources(self, sources: List[Dict[str, Any]]) -> Dict[str, Any]:
         if not sources:
             return {}
 
@@ -288,7 +291,6 @@ Effectue la recherche et retourne le JSON.
                 if numero not in chevaux_freq:
                     chevaux_freq[numero]      = 0
                     chevaux_positions[numero] = []
-
                 chevaux_freq[numero] += 1
                 chevaux_positions[numero].append(pos)
 
@@ -310,11 +312,7 @@ Effectue la recherche et retourne le JSON.
                 'position_moyenne':   round(float(np.mean(positions)), 2) if positions else None
             }
 
-        chevaux_tries    = sorted(
-            chevaux_stats.values(),
-            key=lambda x: x['external_score'],
-            reverse=True
-        )
+        chevaux_tries     = sorted(chevaux_stats.values(), key=lambda x: x['external_score'], reverse=True)
         consensus_externe = [ch['numero'] for ch in chevaux_tries[:5]]
 
         return {
