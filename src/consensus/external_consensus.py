@@ -145,9 +145,9 @@ class ExternalConsensusBuilder:
                             tools=[types.Tool(google_search=types.GoogleSearch())],
                             temperature=0.1,
                             max_output_tokens=2000,
-                            # Inspiré de V6 : force JSON pur, élimine le texte
-                            # narratif qui causait "Aucun bloc JSON trouvé"
-                            response_mime_type="application/json",
+                            # NOTE : response_mime_type="application/json" est
+                            # incompatible avec google_search tool (erreur 400).
+                            # Le JSON est forcé via le prompt à la place.
                         )
                     )
 
@@ -183,39 +183,25 @@ class ExternalConsensusBuilder:
 
     def _build_extraction_prompt(self, query: str) -> str:
         sources_names = [s['name'] for s in self.sources_enabled]
+        sources_str = ', '.join(sources_names) if sources_names else 'Equidia, Paris-Turf, Geny, Cheval-FR, Turfoo'
 
-        return f"""
-Tu es un expert en collecte de pronostics hippiques.
+        return f"""Recherche les pronostics PMU pour : "{query}"
 
-Recherche sur le web les pronostics pour cette course :
-"{query}"
+Sources prioritaires : {sources_str}
 
-**SOURCES À CONSULTER EN PRIORITÉ :**
-{', '.join(sources_names) if sources_names else 'Equidia, Paris-Turf, Geny, Cheval-FR, Turfoo'}
+INSTRUCTIONS :
+1. Cherche sur le web les pronostics de sites spécialisés turf/PMU
+2. Pour chaque source trouvée, extrais le top 5 (numéros de chevaux uniquement)
+3. Maximum {self.max_sources} sources
 
-**INSTRUCTIONS :**
-1. Cherche les pronostics publiés par les sites experts
-2. Extrais le TOP 5 de chaque source trouvée
-3. Note l'URL de la source
-4. Retourne UNIQUEMENT un JSON structuré, sans backticks ni commentaires
+RÈGLE ABSOLUE : Ta réponse doit être EXCLUSIVEMENT le JSON ci-dessous, rien d'autre.
+Pas de texte avant. Pas de texte après. Pas de backticks. Pas de commentaires.
+Commence ta réponse par {{ et termine par }}
 
-**FORMAT JSON ATTENDU :**
-{{
-  "sources": [
-    {{
-      "nom": "Equidia",
-      "url": "https://...",
-      "top5": [7, 4, 11, 2, 9]
-    }}
-  ]
-}}
+FORMAT OBLIGATOIRE :
+{{"sources":[{{"nom":"NomSite","url":"https://...","top5":[1,2,3,4,5]}}]}}
 
-**RÈGLES :**
-- Les numéros dans top5 doivent être des entiers
-- Si aucun pronostic trouvé : {{"sources": []}}
-- Maximum {self.max_sources} sources
-- Pas de virgules trailing dans le JSON
-"""
+Si aucun pronostic trouvé, réponds exactement : {{"sources":[]}}"""
 
     # ──────────────────────────────────────────────────────────────────
     #  CORRECTIF SECONDAIRE : parsing JSON plus tolérant
