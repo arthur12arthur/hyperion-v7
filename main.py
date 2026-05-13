@@ -49,16 +49,16 @@ except ImportError as e:
 try:
     from src.consensus.external_consensus import ExternalConsensusBuilder
     EXTERNAL_CONSENSUS_AVAILABLE = True
-except ImportError:
+except ImportError as e:
     EXTERNAL_CONSENSUS_AVAILABLE = False
-    log_warning("⚠️ Consensus externe non disponible — fonctionnement sans")
+    log_warning(f"⚠️ Consensus externe non disponible — fonctionnement sans\n   Raison : {e}")
 
 try:
     from src.database.manager import DatabaseManager
     DB_AVAILABLE = True
-except ImportError:
+except ImportError as e:
     DB_AVAILABLE = False
-    log_warning("⚠️ DatabaseManager non disponible — SQLite désactivé")
+    log_warning(f"⚠️ DatabaseManager non disponible — SQLite désactivé\n   Raison : {e}")
 
 
 class HyperionPipeline:
@@ -330,8 +330,6 @@ class HyperionPipeline:
         )
 
         # ── Enrichissement top5 avec données originales ──────────────────
-        # top5_final ne contient que meta_score/nom/numero.
-        # On fusionne avec chevaux_scores pour récupérer cote, forme, score_global.
         scores_par_numero = {ch['numero']: ch for ch in chevaux_scores}
         for ch in top5_final:
             original = scores_par_numero.get(ch['numero'], {})
