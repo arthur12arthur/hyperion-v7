@@ -18,6 +18,9 @@ PyPDF2==3.0.1
 # Gemini (extraction courses + rapports)
 google-genai==2.0.1
 
+# Base de données SQLite (ORM)
+sqlalchemy==2.0.36
+
 # Firebase (optionnel)
 firebase-admin==6.5.0
 
