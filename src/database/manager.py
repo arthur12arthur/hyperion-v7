@@ -3,6 +3,10 @@ Hyperion V7 - Gestionnaire Base de Données
 Opérations CRUD et utilitaires SQLAlchemy
 """
 
+from __future__ import annotations  # ← CRITIQUE : rend toutes les annotations lazy
+                                     # évite NameError sur Session/Course/etc.
+                                     # quand SQLAlchemy est absent au runtime
+
 from datetime import datetime, timedelta
 from typing import Optional, List, Dict, Any
 from pathlib import Path
@@ -10,7 +14,9 @@ import hashlib
 import json
 
 # ── Guard import SQLAlchemy ──────────────────────────────────────────────────
-# Permet un diagnostic clair si sqlalchemy n'est pas installé
+# Grâce à `from __future__ import annotations`, les signatures comme
+# `def get_session(self) -> Session:` ne sont JAMAIS évaluées à l'exécution
+# si SQLAlchemy est absent — elles restent de simples strings.
 try:
     from sqlalchemy import create_engine, func, and_, or_
     from sqlalchemy.orm import sessionmaker, Session
