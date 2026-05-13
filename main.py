@@ -84,7 +84,16 @@ class HyperionPipeline:
         self.report_gen  = ReportGenerator()
         self.telegram    = TelegramBot()
 
-        self.db = DatabaseManager() if DB_AVAILABLE else None
+        # Instanciation protégée : DB_AVAILABLE confirme que l'import a réussi,
+        # mais SQLAlchemy peut manquer et lever une ImportError dans __init__.
+        if DB_AVAILABLE:
+            try:
+                self.db = DatabaseManager()
+            except (ImportError, Exception) as e:
+                log_warning(f"⚠️ DatabaseManager non instanciable — SQLite désactivé\n   Raison : {e}")
+                self.db = None
+        else:
+            self.db = None
 
         self.max_courses            = config.get('pipeline.max_courses_par_jour', 20)
         self.use_external_consensus = config.get('pipeline.use_external_consensus', True)
