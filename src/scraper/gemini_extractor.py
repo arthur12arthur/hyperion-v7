@@ -29,8 +29,20 @@ class GeminiExtractor:
 
         self.client = genai.Client(api_key=api_key)
 
-        # Priorité à la variable d'environnement GEMINI_MODEL pour pouvoir basculer sans push
-        self.model_name = os.environ.get('GEMINI_MODEL') or config.get('gemini.model_vision', 'gemini-2.5-flash')
+        # Construire la liste de modèles candidats (priority: GEMINI_MODEL_LIST > GEMINI_MODEL > config > defaults)
+        env_list = os.environ.get('GEMINI_MODEL_LIST')
+        if env_list:
+            self.model_candidates = [m.strip() for m in env_list.split(',') if m.strip()]
+        else:
+            primary = os.environ.get('GEMINI_MODEL') or config.get('gemini.model_vision', 'models/gemini-3.0')
+            # liste de secours raisonnable
+            defaults = ['models/gemini-3.0', 'models/gemini-2.1']
+            # conserver l'ordre et éviter doublons
+            seen = []
+            for m in [primary] + defaults:
+                if m and m not in seen:
+                    seen.append(m)
+            self.model_candidates = seen
 
         # max_output_tokens augmenté à 16000 pour supporter 20+ partants
         self.generation_config = types.GenerateContentConfig(
@@ -48,7 +60,33 @@ class GeminiExtractor:
         self.retry_after = config.get('gemini.rate_limit.retry_after_seconds', 5)
         self.last_request_time = 0
 
-        logger.info(f"✅ Gemini Extractor initialisé : {self.model_name}")
+        logger.info(f"✅ Gemini Extractor initialisé : candidates={self.model_candidates}")
+
+    def _generate_with_fallback(self, contents):
+        """Tente generate_content sur une liste de modèles jusqu'à succès"""
+        last_exc = None
+        for model in self.model_candidates:
+            try:
+                logger.info(f"Tentative génération avec modèle: {model}")
+                response = self.client.models.generate_content(
+                    model=model,
+                    contents=contents,
+                    config=self.generation_config
+                )
+                return response, model
+            except Exception as e:
+                err_str = str(e)
+                # si le modèle est explicitement indisponible, passer au suivant
+                if 'not found' in err_str.lower() or 'no longer available' in err_str.lower() or '404' in err_str:
+                    log_warning(f"Modèle {model} indisponible: {err_str}")
+                    last_exc = e
+                    continue
+                # pour les erreurs transitoires, on peut réessayer le même modèle après un petit délai
+                log_error(f"Erreur génération modèle {model}: {err_str}")
+                last_exc = e
+                continue
+        # si tous échouent
+        raise last_exc or RuntimeError('Aucune tentative de génération n\'a réussi')
 
     def extract_course_data(self, pdf_path: Path) -> Optional[Dict[str, Any]]:
         """
@@ -88,16 +126,12 @@ class GeminiExtractor:
             prompt = self._build_extraction_prompt()
 
             log_processing("Extraction par IA en cours...")
-            response = self.client.models.generate_content(
-                model=self.model_name,
-                contents=[uploaded_file, prompt],
-                config=self.generation_config
-            )
+            response, used_model = self._generate_with_fallback([uploaded_file, prompt])
 
             data = self._parse_response(response)
 
             if self._validate_extracted_data(data):
-                log_success("✅ Données extraites et validées")
+                log_success(f"✅ Données extraites et validées (modèle: {used_model})")
                 return data
             else:
                 log_error("❌ Données extraites invalides")

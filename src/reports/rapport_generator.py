@@ -1,5 +1,4 @@
-"""Analyse narrative des pronostics via Gemini AI
-"""
+"""Analyse narrative des pronostics via Gemini AI"""
 
 import os
 import re
@@ -48,8 +47,20 @@ class RapportGenerator:
             config.get('gemini.api_key')
             or os.environ.get('GEMINI_API_KEY')
         )
-        # Priorité à la variable d'environnement pour pouvoir corriger le modèle sans code
-        self.model = os.environ.get('GEMINI_MODEL') or config.get('gemini.model_text', 'gemini-2.5-flash')
+        # Construire la liste de modèles candidats (priority: GEMINI_MODEL_LIST > GEMINI_MODEL > config > defaults)
+        env_list = os.environ.get('GEMINI_MODEL_LIST')
+        if env_list:
+            self.model_candidates = [m.strip() for m in env_list.split(',') if m.strip()]
+        else:
+            primary = os.environ.get('GEMINI_MODEL') or config.get('gemini.model_text', 'models/gemini-3.0')
+            defaults = ['models/gemini-3.0', 'models/gemini-2.1']
+            seen = []
+            for m in [primary] + defaults:
+                if m and m not in seen:
+                    seen.append(m)
+            self.model_candidates = seen
+
+        self.model = self.model_candidates[0] if self.model_candidates else None
         self.max_tokens = config.get('gemini.max_tokens', 1024)
         self.temperature = config.get('gemini.temperature', 0.4)
         self.enabled = bool(api_key)
@@ -59,7 +70,27 @@ class RapportGenerator:
             self.client = None
         else:
             self.client = genai.Client(api_key=api_key)
-            logger.info(f"✅ RapportGenerator initialisé (modèle: {self.model})")
+            logger.info(f"✅ RapportGenerator initialisé (candidates={self.model_candidates})")
+
+    def _call_gemini_with_fallback(self, prompt: str):
+        """Tente d'appeler Gemini en cascade sur les modèles candidats"""
+        last_exc = None
+        for model in self.model_candidates:
+            try:
+                logger.info(f"Tentative génération texte avec modèle: {model}")
+                # On suppose qu'une méthode _call_gemini existe et accepte (prompt, model)
+                return self._call_gemini(prompt, model)
+            except Exception as e:
+                err_str = str(e)
+                if 'not found' in err_str.lower() or 'no longer available' in err_str.lower() or '404' in err_str:
+                    log_warning(f"Modèle {model} indisponible, essai avec suivant: {err_str}")
+                    last_exc = e
+                    continue
+                # autres erreurs: log puis continuer
+                logger.exception(e)
+                last_exc = e
+                continue
+        raise last_exc or RuntimeError('Aucun modèle Gemini n\'a répondu')
 
     # ─────────────────────────────────────────
     # GÉNÉRATION
@@ -87,7 +118,7 @@ class RapportGenerator:
 
         for attempt in range(1, 4):
             try:
-                result = self._call_gemini(prompt, self.model)
+                result = self._call_gemini_with_fallback(prompt)
                 if result:
                     log_success(f"✅ Rapport Gemini généré ({len(result)} chars)")
                     return result
