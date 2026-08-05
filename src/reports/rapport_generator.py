@@ -1,4 +1,4 @@
-Analyse narrative des pronostics via Gemini AI
+"""Analyse narrative des pronostics via Gemini AI
 """
 
 import os
@@ -11,7 +11,7 @@ from google import genai
 from google.genai import types
 
 from ..utils.config import config
-from ..utils.logger import logger, log_success, log_warning
+from ..utils.logger import logger, log_success, log_warning, log_error
 
 
 PROMPT_TEMPLATE = """Tu es un expert en analyse hippique PMU. Voici les données d'une course :
