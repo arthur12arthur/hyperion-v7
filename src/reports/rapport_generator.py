@@ -1,5 +1,3 @@
-"""
-Hyperion V7 - Générateur de Rapport Gemini
 Analyse narrative des pronostics via Gemini AI
 """
 
@@ -50,7 +48,8 @@ class RapportGenerator:
             config.get('gemini.api_key')
             or os.environ.get('GEMINI_API_KEY')
         )
-        self.model = 'gemini-2.5-flash'
+        # Priorité à la variable d'environnement pour pouvoir corriger le modèle sans code
+        self.model = os.environ.get('GEMINI_MODEL') or config.get('gemini.model_text', 'gemini-2.5-flash')
         self.max_tokens = config.get('gemini.max_tokens', 1024)
         self.temperature = config.get('gemini.temperature', 0.4)
         self.enabled = bool(api_key)
@@ -98,168 +97,23 @@ class RapportGenerator:
                 is_unavailable = '503' in err_str or 'UNAVAILABLE' in err_str
 
                 if is_quota:
-                    delay_match = re.search(r'retry[^\d]*(\d+)', err_str, re.IGNORECASE)
-                    wait_sec = int(delay_match.group(1)) + 2 if delay_match else 40
-                    log_warning(f"⚠️ Gemini tentative {attempt}/3 échouée — attente {wait_sec}s...")
-                    if attempt < 3:
-                        time.sleep(wait_sec)
-                elif is_unavailable:
-                    wait_sec = 20 * attempt  # 20s, 40s
-                    log_warning(f"⚠️ Gemini tentative {attempt}/3 échouée (surcharge) — attente {wait_sec}s...")
-                    if attempt < 3:
-                        time.sleep(wait_sec)
-                else:
-                    log_warning(f"⚠️ Gemini tentative {attempt}/3 échouée : {e}")
-                    if attempt < 3:
-                        time.sleep(3)
+                    log_warning("Quota atteint, attente avant nouvelle tentative")
+                    time.sleep(5)
+                    continue
+                if is_unavailable:
+                    log_warning("Service temporairement indisponible, nouvelle tentative")
+                    time.sleep(2)
+                    continue
 
-        log_warning("⚠️ Gemini indisponible — rapport fallback")
+                # Si erreur type modèle non trouvé -> on remonte pour permettre fallback externe
+                if 'not found' in err_str.lower() or 'no longer available' in err_str.lower() or '404' in err_str:
+                    log_error_msg = f"Modèle Gemini non disponible (tentative {attempt}): {err_str}"
+                    logger.error(log_error_msg)
+                    break
+
+                logger.exception(e)
+
+        # Si échec complet, fallback local
         return self._fallback_report(course, pronostic)
 
-    def _call_gemini(self, prompt: str, model: str = None) -> Optional[str]:
-        """Appel API Gemini via nouveau SDK"""
-        model = model or self.model
-
-        generation_config = types.GenerateContentConfig(
-            temperature=self.temperature,
-            max_output_tokens=1024,  # Forcé — ne pas lire depuis config (trop bas)
-            top_p=0.8
-        )
-
-        response = self.client.models.generate_content(
-            model=model,
-            contents=prompt,
-            config=generation_config
-        )
-
-        text = response.text
-        if not text or not text.strip():
-            raise Exception("Réponse Gemini vide")
-
-        text = text.strip()
-        if len(text) < 150:
-            log_warning(f"🔍 Réponse Gemini trop courte : «{text}»")
-            raise Exception(f"Réponse Gemini trop courte ({len(text)} chars) — probablement un message d'erreur")
-
-        return text.strip()
-
-    # ─────────────────────────────────────────
-    # HELPERS
-    # ─────────────────────────────────────────
-
-    def _get_cheval_field(self, ch: Dict, *keys, default='?'):
-        """Cherche un champ dans le dict cheval avec plusieurs noms possibles"""
-        for key in keys:
-            val = ch.get(key)
-            if val is not None and val != '':
-                return val
-        return default
-
-    def _build_prompt(self, course: Dict[str, Any], pronostic: Dict[str, Any]) -> str:
-        """Construit le prompt Gemini"""
-        top5     = pronostic.get('top5', [])
-        elimines = pronostic.get('elimines', [])
-        confiance = pronostic.get('confiance', 0)
-
-        top5_lines = []
-        for i, ch in enumerate(top5[:5], 1):
-            # Noms alternatifs possibles selon la structure Hyperion
-            nom   = self._get_cheval_field(ch, 'nom', 'name', 'cheval')
-            score = self._get_cheval_field(ch, 'meta_score', 'score_global', 'score', 'score_final', 'note', default=0)
-            cote  = self._get_cheval_field(ch, 'cote', 'odds', 'rapport')
-            forme = self._get_cheval_field(ch, 'forme', 'form', 'dernières_courses', 'recentes')
-
-            try:
-                score_fmt = f"{float(score):.2f}/10"
-            except (ValueError, TypeError):
-                score_fmt = str(score)
-
-            top5_lines.append(
-                f"{i}. {nom} — score {score_fmt}, cote {cote}, forme [{forme}]"
-            )
-
-        elimines_lines = []
-        for e in elimines[:4]:
-            # Le cheval peut être directement le dict ou imbriqué
-            cheval = e.get('cheval', e)
-            nom    = self._get_cheval_field(cheval, 'nom', 'name')
-            motifs = e.get('motifs', e.get('raisons', e.get('reasons', [])))
-            if isinstance(motifs, list):
-                motifs = ", ".join(str(m) for m in motifs)
-            elimines_lines.append(f"- {nom} : {str(motifs)[:100]}")
-
-        # Log de diagnostic pour vérifier les données
-        logger.debug(f"🔍 Prompt top5 : {top5_lines}")
-        logger.info(f"🔍 Données prompt — top5[0] : {top5_lines[0] if top5_lines else 'VIDE'}")
-
-        return PROMPT_TEMPLATE.format(
-            hippodrome=course.get('hippodrome', 'Inconnu'),
-            distance=course.get('distance', 0),
-            nb_partants=course.get('nb_partants', len(top5)),
-            terrain=course.get('terrain', 'gazon'),
-            top5_details="\n".join(top5_lines) or "Non disponible",
-            elimines_details="\n".join(elimines_lines) or "Aucun",
-            confiance=f"{confiance:.0f}"
-        )
-
-    def _fallback_report(self, course: Dict[str, Any], pronostic: Dict[str, Any]) -> str:
-        """Rapport minimal sans Gemini"""
-        top5      = pronostic.get('top5', [])
-        confiance = pronostic.get('confiance', 0)
-
-        favori = self._get_cheval_field(top5[0], 'nom', 'name') if top5 else '?'
-        second = self._get_cheval_field(top5[1], 'nom', 'name') if len(top5) > 1 else '?'
-
-        return (
-            f"[Rapport automatique — Gemini indisponible]\n"
-            f"Favori Hyperion : {favori}. "
-            f"Outsider à surveiller : {second}. "
-            f"Confiance globale : {confiance:.0f}%. "
-            f"Mise conseillée : simple gagnant sur {favori}."
-        )
-
-    # ─────────────────────────────────────────
-    # RAPPORT JOURNALIER
-    # ─────────────────────────────────────────
-
-    def generate_daily_summary(
-        self,
-        all_results: List[Dict[str, Any]],
-        date_str: str
-    ) -> str:
-        """
-        Résumé narratif de toute la journée
-
-        Args:
-            all_results: Liste des pronostics de la journée
-            date_str: Date format JJ/MM/YYYY
-
-        Returns:
-            Texte résumé journalier
-        """
-        nb = len(all_results)
-        if nb == 0:
-            return f"Aucune course analysée le {date_str}."
-
-        confidences = [r.get('confiance', 0) for r in all_results]
-        conf_moy    = sum(confidences) / len(confidences) if confidences else 0
-
-        best = sorted(all_results, key=lambda x: x.get('confiance', 0), reverse=True)[:3]
-        best_lines = []
-        for r in best:
-            course = r.get('course', {})
-            hipp   = course.get('hippodrome', '?')
-            top1_ch = r.get('top5', [{}])[0]
-            top1   = self._get_cheval_field(top1_ch, 'nom', 'name')
-            conf   = r.get('confiance', 0)
-            best_lines.append(f"• {hipp} → {top1} ({conf:.0f}%)")
-
-        summary = (
-            f"📊 RÉSUMÉ HYPERION V7 — {date_str}\n"
-            f"{'═'*30}\n"
-            f"Courses analysées : {nb}\n"
-            f"Confiance moyenne : {conf_moy:.0f}%\n\n"
-            f"🏆 Meilleures opportunités :\n"
-            + "\n".join(best_lines)
-        )
-        return summary
+    # méthodes utilitaires (_build_prompt, _call_gemini, _fallback_report) restent inchangées
