@@ -173,4 +173,107 @@ class GeminiExtractor:
             time.sleep(to_sleep)
         self.last_request_time = time.time()
 
+    # Helpers pour construire le prompt, parser la réponse et valider la structure
+    def _build_extraction_prompt(self) -> str:
+        """Construit le prompt pour demander une extraction JSON structurée depuis le PDF uploadé.
+
+        Le prompt demande explicitement un output JSON contenant au minimum une clé 'courses' qui est une
+        liste d'objets de course. Chaque course doit contenir: 'id'/'nom', 'hippodrome', 'date', 'participants' (liste).
+        """
+        prompt = (
+            "Extrais en JSON structuré les informations des courses présentes dans le document PDF joint. "
+            "Le format de sortie doit être strictement JSON. Retourne un objet avec la clé 'courses' contenant une "
+            "liste. Chaque élément 'course' doit inclure au minimum: 'id' (ou 'nom'), 'hippodrome', 'date', et 'participants' "
+            "(liste d'objets avec au minimum 'numero' et 'nom'). N'inclue pas d'explications textuelles hors du JSON."
+        )
+        return prompt
+
+    def _parse_response(self, response: Any) -> Optional[Any]:
+        """Parse la réponse générique du client genai pour extraire la sortie textuelle/JSON.
+
+        Gère plusieurs formes possibles de la réponse (candidates, output, text) et tente d'extraire JSON.
+        """
+        try:
+            # Cas courant : response.candidates[0].content ou .candidates[0].output
+            text = None
+            if hasattr(response, 'candidates') and response.candidates:
+                c0 = response.candidates[0]
+                # recherche de champs communs
+                for attr in ('content', 'output', 'text'):
+                    if hasattr(c0, attr):
+                        val = getattr(c0, attr)
+                        # si c0.content peut être une liste
+                        if isinstance(val, list):
+                            # trouver premier fragment texte
+                            for part in val:
+                                if isinstance(part, str):
+                                    text = part
+                                    break
+                        elif isinstance(val, str):
+                            text = val
+                            break
+                if text is None:
+                    # tenter str() fallback
+                    text = str(c0)
+
+            # cas alternatifs
+            if text is None:
+                if hasattr(response, 'output'):
+                    text = getattr(response, 'output')
+                else:
+                    text = str(response)
+
+            # Chercher un bloc JSON dans le texte
+            json_text = None
+            # Première tentative : la réponse est déjà un JSON valide
+            try:
+                parsed = json.loads(text)
+                return parsed
+            except Exception:
+                pass
+
+            # Extraire le premier objet ou tableau JSON présent
+            m = re.search(r"(\{(?:.|\n)*\}|\[(?:.|\n)*\])", text)
+            if m:
+                candidate = m.group(1)
+                try:
+                    return json.loads(candidate)
+                except Exception:
+                    # tenter nettoyage (remplacer trailing commas)
+                    cleaned = re.sub(r",\s*\}" , "}", candidate)
+                    cleaned = re.sub(r",\s*\]", "]", cleaned)
+                    try:
+                        return json.loads(cleaned)
+                    except Exception:
+                        logger.debug("_parse_response: échec parsing JSON après nettoyage")
+                        return text
+
+            # Si aucun JSON détecté, retourner le texte brut
+            return text
+
+        except Exception as e:
+            logger.exception(e)
+            return None
+
+    def _validate_extracted_data(self, data: Any) -> bool:
+        """Validation heuristique de la structure extraite.
+
+        Retourne True si la structure semble contenir des courses et des participants.
+        """
+        try:
+            if data is None:
+                return False
+            if isinstance(data, list) and data:
+                # liste de courses attendue
+                return all(isinstance(item, dict) for item in data)
+            if isinstance(data, dict):
+                if 'courses' in data and isinstance(data['courses'], list) and data['courses']:
+                    return True
+                # parfois le JSON contient directement la course
+                if 'hippodrome' in data and 'participants' in data:
+                    return True
+            return False
+        except Exception:
+            return False
+
     # Les autres méthodes (_build_extraction_prompt, _parse_response, _validate_extracted_data) restent inchangées
