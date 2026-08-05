@@ -88,6 +88,26 @@ class GeminiExtractor:
         # si tous échouent
         raise last_exc or RuntimeError('Aucune tentative de génération n\'a réussi')
 
+    def extract_with_fallback(self, pdf_path: Path, max_retries: int = 2) -> Optional[Dict[str, Any]]:
+        """Wrapper public qui appelle extract_course_data avec retries.
+
+        Retourne les données extraites (dict/list) ou None si échec.
+        """
+        for attempt in range(1, max_retries + 1):
+            try:
+                logger.info(f"Extraction tentative {attempt}/{max_retries} pour {pdf_path.name}")
+                data = self.extract_course_data(pdf_path)
+                return data
+            except Exception as e:
+                err_str = str(e)
+                log_warning(f"Échec extraction tentative {attempt}: {err_str}")
+                if attempt < max_retries:
+                    time.sleep(self.retry_after)
+                    continue
+                else:
+                    log_error(f"❌ Échec extraction après {max_retries} tentatives: {err_str}")
+                    return None
+
     def extract_course_data(self, pdf_path: Path) -> Optional[Dict[str, Any]]:
         """
         Extrait données course depuis PDF
