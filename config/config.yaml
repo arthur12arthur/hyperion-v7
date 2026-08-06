@@ -1,8 +1,8 @@
 # Gemini IA
 gemini:
-  model_vision: "models/gemini-3.0"
-  model_text: "models/gemini-3.0"
-  model: "models/gemini-3.0"
+  model_vision: "models/gemini-3.5-flash-lite"
+  model_text: "models/gemini-3.5-flash-lite"
+  model: "models/gemini-3.5-flash-lite"
   
   extraction:
     temperature: 0.1
