@@ -27,7 +27,7 @@ class ExternalConsensusBuilder:
 
         self.client = genai.Client(api_key=api_key)
 
-        self.model_name  = config.get('consensus_external.gemini_search.model', 'gemini-2.5-flash')
+        self.model_name  = config.get('consensus_external.gemini_search.model', 'gemini-3.5-flash-lite')
         self.timeout     = config.get('consensus_external.gemini_search.timeout_seconds', 45)
         self.max_sources = config.get('consensus_external.gemini_search.max_sources', 7)
 
