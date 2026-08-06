@@ -53,9 +53,9 @@ class ConfigManager:
                 'deterministic': True,
             },
             'gemini': {
-                'model':       'gemini-2.5-flash',
-                'model_vision': 'gemini-2.5-flash',
-                'model_text':   'gemini-2.5-flash',
+                'model':       'gemini-3.5-flash-lite',
+                'model_vision': 'gemini-3.5-flash-lite',
+                'model_text':   'gemini-3.5-flash-lite',
                 'max_tokens':  512,
                 'temperature': 0.4,
                 'extraction': {
@@ -85,7 +85,7 @@ class ConfigManager:
             'consensus_external': {
                 'sources': [],
                 'gemini_search': {
-                    'model': 'gemini-2.5-flash',
+                    'model': 'gemini-3.5-flash-lite',
                     'max_sources': 7,
                     'timeout_seconds': 45,
                 }
