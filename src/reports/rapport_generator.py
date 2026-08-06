@@ -53,7 +53,7 @@ class RapportGenerator:
             self.model_candidates = [m.strip() for m in env_list.split(',') if m.strip()]
         else:
             primary = os.environ.get('GEMINI_MODEL') or config.get('gemini.model_text', 'models/gemini-3.0')
-            defaults = ['models/gemini-3.0', 'models/gemini-2.1']
+            defaults = ['models/gemini-3.5-flash-lite', 'models/gemini-2.5-flash-lite']
             seen = []
             for m in [primary] + defaults:
                 if m and m not in seen:
