@@ -182,74 +182,66 @@ class GeminiExtractor:
         """
         prompt = (
             "Extrais en JSON structuré les informations des courses présentes dans le document PDF joint. "
-            "Le format de sortie doit être strictement JSON. Retourne un objet avec la clé 'courses' contenant une "
+            "Le format de sortie doit être strictement JSON, sans balises markdown (pas de ```json). "
+            "Retourne un objet avec la clé 'courses' contenant une "
             "liste. Chaque élément 'course' doit inclure au minimum: 'id' (ou 'nom'), 'hippodrome', 'date', et 'participants' "
             "(liste d'objets avec au minimum 'numero' et 'nom'). N'inclue pas d'explications textuelles hors du JSON."
         )
         return prompt
 
     def _parse_response(self, response: Any) -> Optional[Any]:
-        """Parse la réponse générique du client genai pour extraire la sortie textuelle/JSON.
+        """Parse la réponse du client genai pour extraire le texte puis en tirer du JSON.
 
-        Gère plusieurs formes possibles de la réponse (candidates, output, text) et tente d'extraire JSON.
+        Utilise response.text (raccourci officiel du SDK google-genai qui concatène
+        le texte de toutes les parts du premier candidat) au lieu de fouiller
+        candidates[0].content à la main — c'est ce point qui causait le bug
+        "Données extraites invalides" (str(Candidate) au lieu du texte réel).
         """
         try:
-            # Cas courant : response.candidates[0].content ou .candidates[0].output
-            text = None
-            if hasattr(response, 'candidates') and response.candidates:
-                c0 = response.candidates[0]
-                # recherche de champs communs
-                for attr in ('content', 'output', 'text'):
-                    if hasattr(c0, attr):
-                        val = getattr(c0, attr)
-                        # si c0.content peut être une liste
-                        if isinstance(val, list):
-                            # trouver premier fragment texte
-                            for part in val:
-                                if isinstance(part, str):
-                                    text = part
-                                    break
-                        elif isinstance(val, str):
-                            text = val
-                            break
-                if text is None:
-                    # tenter str() fallback
-                    text = str(c0)
+            text = getattr(response, 'text', None)
 
-            # cas alternatifs
-            if text is None:
-                if hasattr(response, 'output'):
-                    text = getattr(response, 'output')
-                else:
-                    text = str(response)
+            if not text:
+                # Fallback manuel si .text est vide (ex: réponse tronquée / finish_reason != STOP)
+                if hasattr(response, 'candidates') and response.candidates:
+                    c0 = response.candidates[0]
+                    finish_reason = getattr(c0, 'finish_reason', None)
+                    if finish_reason and str(finish_reason) not in ('STOP', 'FinishReason.STOP'):
+                        log_warning(f"_parse_response: finish_reason={finish_reason} (réponse possiblement tronquée/filtrée)")
+                    if hasattr(c0, 'content') and c0.content and hasattr(c0.content, 'parts') and c0.content.parts:
+                        parts_text = [p.text for p in c0.content.parts if getattr(p, 'text', None)]
+                        text = "".join(parts_text)
 
-            # Chercher un bloc JSON dans le texte
-            json_text = None
+            if not text:
+                logger.debug("_parse_response: aucun texte extrait de la réponse")
+                return None
+
+            # Nettoyer les fences markdown éventuelles (```json ... ``` ou ``` ... ```)
+            cleaned_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
+
             # Première tentative : la réponse est déjà un JSON valide
             try:
-                parsed = json.loads(text)
-                return parsed
+                return json.loads(cleaned_text)
             except Exception:
                 pass
 
             # Extraire le premier objet ou tableau JSON présent
-            m = re.search(r"(\{(?:.|\n)*\}|\[(?:.|\n)*\])", text)
+            m = re.search(r"(\{(?:.|\n)*\}|\[(?:.|\n)*\])", cleaned_text)
             if m:
                 candidate = m.group(1)
                 try:
                     return json.loads(candidate)
                 except Exception:
                     # tenter nettoyage (remplacer trailing commas)
-                    cleaned = re.sub(r",\s*\}" , "}", candidate)
+                    cleaned = re.sub(r",\s*\}", "}", candidate)
                     cleaned = re.sub(r",\s*\]", "]", cleaned)
                     try:
                         return json.loads(cleaned)
                     except Exception:
-                        logger.debug("_parse_response: échec parsing JSON après nettoyage")
-                        return text
+                        logger.debug(f"_parse_response: échec parsing JSON après nettoyage, texte brut (500 premiers car.): {cleaned_text[:500]}")
+                        return None
 
-            # Si aucun JSON détecté, retourner le texte brut
-            return text
+            logger.debug(f"_parse_response: pas de JSON détecté, texte brut (500 premiers car.): {cleaned_text[:500]}")
+            return None
 
         except Exception as e:
             logger.exception(e)
@@ -275,5 +267,3 @@ class GeminiExtractor:
             return False
         except Exception:
             return False
-
-    # Les autres méthodes (_build_extraction_prompt, _parse_response, _validate_extracted_data) restent inchangées
