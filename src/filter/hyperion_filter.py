@@ -13,9 +13,16 @@ from ..utils.logger import logger, log_success, log_warning
 class HyperionFilter:
     """Filtre préalable pour éliminer outsiders irréalistes"""
     
-    def __init__(self):
-        """Initialise le filtre avec configuration"""
+    def __init__(self, debug: bool = False):
+        """Initialise le filtre avec configuration
+
+        Args:
+            debug: Si True, le filtre est en mode diagnostic et ne supprime aucun cheval
+        """
         
+        # Mode debug (dry-run)
+        self.debug = bool(debug)
+
         # Charger paramètres depuis config
         self.min_chevaux_retenus = config.get('filter.min_chevaux_retenus', 5)
         
@@ -29,7 +36,7 @@ class HyperionFilter:
         # Sécurité
         self.force_keep_top = config.get('filter.force_keep_top_by_cote', 5)
         
-        logger.info("✅ Filtre Hyperion initialisé")
+        logger.info(f"✅ Filtre Hyperion initialisé (debug={self.debug})")
     
     def filter_chevaux(
         self,
@@ -50,6 +57,16 @@ class HyperionFilter:
             return [], []
         
         logger.info(f"🔍 Filtrage préalable sur {len(chevaux)} partants")
+
+        # Mode debug : bypass complet du filtre pour diagnostic
+        if self.debug:
+            try:
+                logger.info("⚠️ Mode DEBUG activé : bypass filtre -> tous les chevaux conservés")
+                if chevaux:
+                    logger.info(f"[DEBUG Filter] clefs cheval exemple = {list(chevaux[0].keys())}")
+            except Exception:
+                pass
+            return chevaux, []
         
         # Évaluation initiale
         evaluations = []
