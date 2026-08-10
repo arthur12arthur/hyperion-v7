@@ -101,9 +101,9 @@ class HyperionPipeline:
 
         log_success("✅ HyperionPipeline V7 prêt")
 
-    # ══════════════════════════════════════════════════════════════════════
+    # ═══════════════════════════════════════════════════════════════[...]
     #  POINT D'ENTRÉE PRINCIPAL
-    # ══════════════════════════════════════════════════════════════════════
+    # ═══════════════════════════════════════════════════════════════[...]
 
     def run(self, target_date: Optional[date] = None) -> Dict[str, Any]:
         start_time  = time.time()
@@ -158,6 +158,13 @@ class HyperionPipeline:
             hippodrome = course.get('hippodrome', '?')
             logger.info(f"[{i}/{len(courses)}] {hippodrome} — {course_id}")
 
+            # DEBUG: afficher nombre de chevaux et example (pour vérifier normalisation)
+            try:
+                nb_chevaux = len(course.get('chevaux', []))
+            except Exception:
+                nb_chevaux = 0
+            logger.info(f"[DEBUG] Course {course_id}: nb_chevaux={nb_chevaux} sample_chevaux={course.get('chevaux', [])[:3]}")
+
             try:
                 result = self._analyse_course(course)
                 if result:
@@ -190,9 +197,9 @@ class HyperionPipeline:
         self._save_local_json(summary, target_date)
         return summary
 
-    # ══════════════════════════════════════════════════════════════════════
+    # ═══════════════════════════════════════════════════════════════[...]
     #  SCRAPING + EXTRACTION GEMINI
-    # ══════════════════════════════════════════════════════════════════════
+    # ═══════════════════════════════════════════════════════════════[...]
 
     def _scrape_lonab(self, target_date: date) -> Dict[str, Any]:
         try:
@@ -266,6 +273,21 @@ class HyperionPipeline:
 
             chevaux = []
             for p in partants:
+                # Extraction robuste des gains : accepter plusieurs variantes de noms
+                gains_val = (
+                    p.get('gains_totaux') or p.get('gains') or p.get('gains_total') or
+                    p.get('prize_money') or p.get('gainsTotal') or p.get('total_gains') or 0
+                )
+
+                # Essayer de convertir en int si chaîne contenant chiffres
+                try:
+                    if isinstance(gains_val, str):
+                        # supprimer séparateurs et tout ce qui n'est pas chiffre
+                        cleaned = ''.join(ch for ch in gains_val if (ch.isdigit()))
+                        gains_val = int(cleaned) if cleaned else 0
+                except Exception:
+                    gains_val = 0
+
                 cheval = {
                     'numero':       p.get('numero', 0),
                     'nom':          p.get('nom', f"Cheval{p.get('numero', index)}"),
@@ -274,7 +296,8 @@ class HyperionPipeline:
                     'poids':        p.get('poids'),
                     'corde':        p.get('corde'),
                     'forme':        p.get('forme'),
-                    'gains':        p.get('gains_totaux'),
+                    'gains':        gains_val,
+                    'gains_totaux': gains_val,   # clé utilisée par le filtre
                     'jockey':       p.get('jockey'),
                     'entraineur':   p.get('entraineur'),
                     'proprietaire': p.get('proprietaire'),
@@ -298,14 +321,22 @@ class HyperionPipeline:
             log_warning(f"Erreur normalisation course #{index} : {e}")
             return None
 
-    # ══════════════════════════════════════════════════════════════════════
+    # ═══════════════════════════════════════════════════════════════[...]
     #  ANALYSE D'UNE COURSE (étapes 3 à 11)
-    # ══════════════════════════════════════════════════════════════════════
+    # ═══════════════════════════════════════════════════════════════[...]
 
     def _analyse_course(self, course: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         chevaux = course.get('chevaux', [])
         if not chevaux:
             return None
+
+        # DEBUG : inspecter structure chevaux reçus
+        try:
+            logger.info(f"[DEBUG _analyse_course] nombre chevaux = {len(chevaux)}")
+            if len(chevaux) > 0:
+                logger.info(f"[DEBUG _analyse_course] clefs cheval exemple = {list(chevaux[0].keys())}")
+        except Exception as e:
+            logger.info(f"[DEBUG _analyse_course] erreur debug: {e}")
 
         # Étape 3 : Filtre Hyperion
         chevaux_retenus, chevaux_elimines = self.filtre.filter_chevaux(chevaux)
@@ -348,7 +379,7 @@ class HyperionPipeline:
             ch.setdefault('age',          original.get('age'))
             ch.setdefault('poids',        original.get('poids'))
             ch.setdefault('jockey',       original.get('jockey'))
-        # ─────────────────────────────────────────────────────────────────
+        # ─────────────────────────────────────────────────────────────��[...]
 
         # Étape 9 : HADES
         hades_result = self.hades.analyze(chevaux, consensus_mc, external_aggregation)
@@ -385,9 +416,9 @@ class HyperionPipeline:
             'generated_at': datetime.now().isoformat()
         }
 
-    # ══════════════════════════════════════════════════════════════════════
+    # ═══════════════════════════════════════════════════════════════[...]
     #  ENVOI TELEGRAM
-    # ══════════════════════════════════════════════════════════════════════
+    # ═══════════════════════════════════════════════════════════════[...]
 
     def _send_course_telegram(self, result: Dict[str, Any]):
         try:
@@ -404,9 +435,9 @@ class HyperionPipeline:
         except Exception as e:
             log_warning(f"Erreur envoi Telegram : {e}")
 
-    # ══════════════════════════════════════════════════════════════════════
+    # ═══════════════════════════════════════════════════════════════[...]
     #  BASE DE DONNÉES
-    # ══════════════════════════════════════════════════════════════════════
+    # ═══════════════════════════════════════════════════════════════[...]
 
     def _save_to_db(self, result: Dict[str, Any], target_date: date):
         try:
@@ -414,9 +445,9 @@ class HyperionPipeline:
         except Exception as e:
             log_warning(f"Erreur SQLite : {e}")
 
-    # ══════════════════════════════════════════════════════════════════════
+    # ═══════════════════════════════════════════════════════════════[...]
     #  UTILITAIRES
-    # ══════════════════════════════════════════════════════════════════════
+    # ═══════════════════════════════════════════════════════════════[...]
 
     def _compute_confiance(self, top5_final: List[Dict[str, Any]]) -> float:
         if not top5_final or len(top5_final) < 2:
@@ -454,9 +485,9 @@ class HyperionPipeline:
             log_warning(f"Sauvegarde locale échouée : {e}")
 
 
-# ══════════════════════════════════════════════════════════════════════════
+# ════════════════════════════════════════════════════════════════�[...]
 #  POINT D'ENTRÉE CLI
-# ══════════════════════════════════════════════════════════════════════════
+# ════════════════════════════════════════════════════════════════�[...]
 
 def main():
     import argparse
