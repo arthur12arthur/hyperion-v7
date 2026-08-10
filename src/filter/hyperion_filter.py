@@ -249,62 +249,62 @@ class HyperionFilter:
             'motifs_frequents': motifs_count.most_common(5),
             'score_moyen': sum(e['score_elimination'] for e in chevaux_elimines) / len(chevaux_elimines)
         }
- 
- 
- class FormuleBorda:
-     """Utilitaire méthode Borda pour consensus"""
-     
-     @staticmethod
-     def aggregate_rankings(
-         rankings: List[List[int]],
-         points_scheme: Dict[int, int] = None
-     ) -> List[int]:
-         """
-         Agrège classements par méthode Borda
-         
-         Args:
-             rankings: Liste de classements (liste numéros chevaux)
-             points_scheme: Schéma points par position (défaut: 5,4,3,2,1)
-             
-         Returns:
-             Classement consensus (numéros chevaux ordonnés)
-             
-         Example:
-             >>> rankings = [[4,7,2,9,1], [4,2,7,1,9], [7,4,2,9,1]]
-             >>> aggregate_rankings(rankings)
-             [4, 7, 2, 9, 1]
-         """
-         
-         if not rankings:
-             return []
-         
-         # Schéma points par défaut
-         if points_scheme is None:
-             points_scheme = config.get('consensus_internal.borda', {
-                 'points_position_1': 5,
-                 'points_position_2': 4,
-                 'points_position_3': 3,
-                 'points_position_4': 2,
-                 'points_position_5': 1
-             })
-             points_scheme = {
-                 1: points_scheme.get('points_position_1', 5),
-                 2: points_scheme.get('points_position_2', 4),
-                 3: points_scheme.get('points_position_3', 3),
-                 4: points_scheme.get('points_position_4', 2),
-                 5: points_scheme.get('points_position_5', 1)
-             }
-         
-         # Compter points par cheval
-         scores = {}
-         
-         for ranking in rankings:
-             for position, cheval_num in enumerate(ranking[:5], start=1):
-                 points = points_scheme.get(position, 0)
-                 scores[cheval_num] = scores.get(cheval_num, 0) + points
-         
-         # Trier par score décroissant
-         sorted_chevaux = sorted(scores.items(), key=lambda x: x[1], reverse=True)
-         
-         # Retourner top 5
-         return [cheval_num for cheval_num, _ in sorted_chevaux[:5]]
+
+
+class FormuleBorda:
+    """Utilitaire méthode Borda pour consensus"""
+    
+    @staticmethod
+    def aggregate_rankings(
+        rankings: List[List[int]],
+        points_scheme: Dict[int, int] = None
+    ) -> List[int]:
+        """
+        Agrège classements par méthode Borda
+        
+        Args:
+            rankings: Liste de classements (liste numéros chevaux)
+            points_scheme: Schéma points par position (défaut: 5,4,3,2,1)
+            
+        Returns:
+            Classement consensus (numéros chevaux ordonnés)
+            
+        Example:
+            >>> rankings = [[4,7,2,9,1], [4,2,7,1,9], [7,4,2,9,1]]
+            >>> aggregate_rankings(rankings)
+            [4, 7, 2, 9, 1]
+        """
+        
+        if not rankings:
+            return []
+        
+        # Schéma points par défaut
+        if points_scheme is None:
+            points_scheme = config.get('consensus_internal.borda', {
+                'points_position_1': 5,
+                'points_position_2': 4,
+                'points_position_3': 3,
+                'points_position_4': 2,
+                'points_position_5': 1
+            })
+            points_scheme = {
+                1: points_scheme.get('points_position_1', 5),
+                2: points_scheme.get('points_position_2', 4),
+                3: points_scheme.get('points_position_3', 3),
+                4: points_scheme.get('points_position_4', 2),
+                5: points_scheme.get('points_position_5', 1)
+            }
+        
+        # Compter points par cheval
+        scores = {}
+        
+        for ranking in rankings:
+            for position, cheval_num in enumerate(ranking[:5], start=1):
+                points = points_scheme.get(position, 0)
+                scores[cheval_num] = scores.get(cheval_num, 0) + points
+        
+        # Trier par score décroissant
+        sorted_chevaux = sorted(scores.items(), key=lambda x: x[1], reverse=True)
+        
+        # Retourner top 5
+        return [cheval_num for cheval_num, _ in sorted_chevaux[:5]]
