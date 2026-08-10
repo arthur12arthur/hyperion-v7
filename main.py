@@ -64,13 +64,16 @@ except ImportError as e:
 class HyperionPipeline:
     """Orchestrateur principal Hyperion V7"""
 
-    def __init__(self):
+    def __init__(self, debug_mode: bool = False):
         logger.info("Initialisation HyperionPipeline V7...")
+
+        self.debug_mode = bool(debug_mode)
 
         self.scraper   = LONABScraper()
         self.extractor = GeminiExtractor()
 
-        self.filtre            = HyperionFilter()
+        # transmettre le mode debug au filtre pour le dry-run/diagnostic
+        self.filtre            = HyperionFilter(debug=self.debug_mode)
         self.scorer            = BaseScorer()
         self.monte_carlo       = MonteCarloSimulator()
         self.consensus_interne = InternalConsensusBuilder()
@@ -498,6 +501,11 @@ def main():
         type=str,
         help="Date cible au format YYYY-MM-DD (défaut : aujourd'hui)"
     )
+    parser.add_argument(
+        '--debug',
+        action='store_true',
+        help='Mode debug / dry-run : ne supprime aucun cheval et affiche des diagnostics'
+    )
     args = parser.parse_args()
 
     if args.date:
@@ -509,7 +517,7 @@ def main():
     else:
         target_date = date.today()
 
-    pipeline = HyperionPipeline()
+    pipeline = HyperionPipeline(debug_mode=args.debug)
     result   = pipeline.run(target_date)
 
     if result['errors'] and result['nb_pronostics'] == 0:
