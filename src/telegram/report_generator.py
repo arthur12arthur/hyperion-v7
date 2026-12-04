@@ -3,6 +3,7 @@ Hyperion V7 - Générateur de Rapport Telegram
 Formate et envoie le rapport complet d'une course
 """
 
+import html
 from typing import Dict, Any, List, Optional
 from datetime import datetime
 
@@ -55,7 +56,7 @@ class ReportGenerator:
             gemini_msg = (
                 f"🤖 <b>ANALYSE GEMINI</b>\n"
                 f"━━━━━━━━━━━━━━━━━━━━━\n"
-                f"{rapport_gemini[:2800]}"
+                f"{html.escape(str(rapport_gemini[:2800]))}"
             )
             messages.append(gemini_msg)
 
@@ -68,15 +69,15 @@ class ReportGenerator:
         hades_result: Dict[str, Any]
     ) -> str:
         """En-tête course + Top 5 + niveau HADES"""
-        hippodrome = course.get('hippodrome', '?')
-        heure = course.get('heure', '')
-        distance = course.get('distance', 0)
-        nb_partants = course.get('nb_partants', 0)
-        nom_course = course.get('nom', '')
+        hippodrome = html.escape(str(course.get('hippodrome', '?')))
+        heure = html.escape(str(course.get('heure') or ''))
+        distance = course.get('distance') or '?'
+        nb_partants = course.get('nb_partants') or len(course.get('chevaux', []))
+        nom_course = html.escape(str(course.get('nom') or course.get('id_course') or ''))
 
         # Niveau HADES
         niveau = hades_result.get('niveau_global', 'green')
-        hades_emoji = {'green': '🟢', 'yellow': '🟡', 'red': '🔴'}[niveau]
+        hades_emoji = {'green': '🟢', 'yellow': '🟡', 'red': '🔴'}.get(niveau, '🟢')
         nb_suspects = len(hades_result.get('chevaux_suspects', []))
         hades_line = (
             f"{hades_emoji} HADES : {'OK' if niveau == 'green' else f'{nb_suspects} suspect(s)'}\n"
@@ -89,8 +90,9 @@ class ReportGenerator:
             medal = medals[i] if i < 5 else f"{i+1}."
             robuste = " 🛡️" if ch.get('robuste') else ""
             score = ch.get('meta_score', 0)
+            nom_ch = html.escape(str(ch.get('nom', '?')))
             top5_lines.append(
-                f"{medal} <b>N°{ch['numero']} {ch['nom']}</b>{robuste} — {score:.2f}"
+                f"{medal} <b>N°{ch['numero']} {nom_ch}</b>{robuste} — {score:.2f}"
             )
 
         msg = (
@@ -149,12 +151,12 @@ class ReportGenerator:
 
         if all_vb:
             msg += f"\n💎 <b>VALUE BETS du jour ({len(all_vb)}) :</b>\n"
-            msg += "\n".join(all_vb[:5]) + "\n"
+            msg += "\n".join(html.escape(v) for v in all_vb[:5]) + "\n"
 
         if alerts:
             msg += f"\n⚠️ <b>Alertes HADES : {len(alerts)} course(s)</b>\n"
             for r in alerts[:3]:
-                hipp = r['course'].get('hippodrome', '?')
+                hipp = html.escape(str(r['course'].get('hippodrome', '?')))
                 niv = r['hades']['niveau_global']
                 e = '🔴' if niv == 'red' else '🟡'
                 msg += f"  {e} {hipp}\n"
@@ -181,8 +183,8 @@ class ReportGenerator:
     def build_error_message(self, context: str, error: str) -> str:
         return (
             f"❌ <b>ERREUR HYPERION</b>\n"
-            f"📍 <code>{context}</code>\n"
-            f"💬 <code>{error[:300]}</code>\n"
+            f"📍 <code>{html.escape(str(context))}</code>\n"
+            f"💬 <code>{html.escape(str(error[:300]))}</code>\n"
             f"🕐 {datetime.now().strftime('%H:%M:%S')}"
         )
 

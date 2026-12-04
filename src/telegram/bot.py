@@ -4,6 +4,7 @@ Notifications courses + commandes utilisateur
 """
 
 import asyncio
+import html
 import json
 import os
 from datetime import datetime
@@ -65,14 +66,19 @@ class TelegramBot:
     def send_message_sync(self, text: str, parse_mode: str = "HTML") -> bool:
         """Version synchrone (pour scripts non-async)"""
         try:
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
+            try:
+                asyncio.get_running_loop()
+                has_running_loop = True
+            except RuntimeError:
+                has_running_loop = False
+
+            if has_running_loop:
                 import concurrent.futures
                 with concurrent.futures.ThreadPoolExecutor() as pool:
                     future = pool.submit(asyncio.run, self.send_message(text, parse_mode))
                     return future.result(timeout=20)
             else:
-                return loop.run_until_complete(self.send_message(text, parse_mode))
+                return asyncio.run(self.send_message(text, parse_mode))
         except Exception as e:
             log_warning(f"send_message_sync: {e}")
             return False
@@ -112,9 +118,9 @@ class TelegramBot:
             course: Dict infos course
             pronostic: Dict résultat analyse
         """
-        course_id = course.get('id_course', 'N/A')
-        hippodrome = course.get('hippodrome', 'N/A')
-        heure = course.get('heure', '')
+        course_id = html.escape(str(course.get('id_course', 'N/A')))
+        hippodrome = html.escape(str(course.get('hippodrome', 'N/A')))
+        heure = html.escape(str(course.get('heure', '')))
         distance = course.get('distance', 0)
         nb_partants = course.get('nb_partants', 0)
 
@@ -148,10 +154,12 @@ class TelegramBot:
         if len(analyse) > max_len:
             analyse = analyse[:max_len] + "\n[...tronqué]"
 
+        analyse_safe = html.escape(str(analyse))
+        cours_id_safe = html.escape(str(cours_id))
         msg = (
-            f"🤖 <b>ANALYSE GEMINI</b> — <code>{cours_id}</code>\n"
+            f"🤖 <b>ANALYSE GEMINI</b> — <code>{cours_id_safe}</code>\n"
             f"━━━━━━━━━━━━━━━━━━━━━\n"
-            f"{analyse}"
+            f"{analyse_safe}"
         )
         return self.send_message_sync(msg)
 
@@ -160,8 +168,8 @@ class TelegramBot:
         msg = (
             f"❌ <b>ERREUR HYPERION</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━\n"
-            f"📍 Contexte : <code>{context}</code>\n"
-            f"💬 Erreur : <code>{error_msg[:300]}</code>\n"
+            f"📍 Contexte : <code>{html.escape(str(context))}</code>\n"
+            f"💬 Erreur : <code>{html.escape(str(error_msg[:300]))}</code>\n"
             f"🕐 {datetime.now().strftime('%H:%M:%S')}"
         )
         return self.send_message_sync(msg)
@@ -193,8 +201,8 @@ class TelegramBot:
 
         for i, cheval in enumerate(top5[:5]):
             medal = medals[i] if i < len(medals) else f"{i+1}."
-            nom = cheval.get('nom', f"#{cheval.get('numero', '?')}")
-            score = cheval.get('score_global', 0)
+            nom = html.escape(str(cheval.get('nom', f"#{cheval.get('numero', '?')}")))
+            score = cheval.get('score_global', 0) or 0
             cote = cheval.get('cote', '?')
             lines.append(f"{medal} <b>{nom}</b> — {score:.1f}/10 (cote {cote})")
 

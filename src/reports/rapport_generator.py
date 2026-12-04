@@ -52,8 +52,13 @@ class RapportGenerator:
         if env_list:
             self.model_candidates = [m.strip() for m in env_list.split(',') if m.strip()]
         else:
-            primary = os.environ.get('GEMINI_MODEL') or config.get('gemini.model_text', 'models/gemini-3.0')
-            defaults = ['models/gemini-3.5-flash-lite', 'models/gemini-2.5-flash-lite']
+            primary = os.environ.get('GEMINI_MODEL') or config.get('gemini.model_text', 'models/gemini-3.5-flash-lite')
+            defaults = [
+                'models/gemini-3.5-flash-lite',
+                'models/gemini-2.5-flash-lite',
+                'models/gemini-2.5-flash',
+                'models/gemini-2.0-flash',
+            ]
             seen = []
             for m in [primary] + defaults:
                 if m and m not in seen:
@@ -61,8 +66,8 @@ class RapportGenerator:
             self.model_candidates = seen
 
         self.model = self.model_candidates[0] if self.model_candidates else None
-        self.max_tokens = config.get('gemini.max_tokens', 1024)
-        self.temperature = config.get('gemini.temperature', 0.4)
+        self.max_tokens = config.get('gemini.report.max_output_tokens', config.get('gemini.max_tokens', 4000))
+        self.temperature = config.get('gemini.report.temperature', config.get('gemini.temperature', 0.7))
         self.enabled = bool(api_key)
 
         if not self.enabled:
@@ -147,4 +152,104 @@ class RapportGenerator:
         # Si échec complet, fallback local
         return self._fallback_report(course, pronostic)
 
-    # méthodes utilitaires (_build_prompt, _call_gemini, _fallback_report) restent inchangées
+    # ─────────────────────────────────────────
+    # UTILITAIRES INTERNES
+    # ─────────────────────────────────────────
+
+    def _build_prompt(self, course: Dict[str, Any], pronostic: Dict[str, Any]) -> str:
+        """Construit le prompt d'analyse narrative pour Gemini."""
+        top5 = pronostic.get('top5', [])
+        elimines = pronostic.get('elimines', [])
+        confiance = pronostic.get('confiance', 50.0)
+
+        top5_lines = []
+        for i, ch in enumerate(top5[:5], start=1):
+            numero = ch.get('numero', '?')
+            nom = ch.get('nom', f'Cheval {numero}')
+            meta_score = ch.get('meta_score', 0)
+            score_global = ch.get('score_global')
+            cote = ch.get('cote')
+            forme = ch.get('forme') or 'N/A'
+            robuste = " [ROBUSTE]" if ch.get('robuste') else ""
+
+            details = f"{i}. N°{numero} {nom}{robuste} | Méta-score: {meta_score}"
+            if score_global is not None:
+                details += f" | Score: {score_global}/10"
+            if cote is not None:
+                details += f" | Cote: {cote}"
+            details += f" | Forme: {forme}"
+            top5_lines.append(details)
+
+        elimines_lines = []
+        for item in elimines[:5]:
+            if isinstance(item, dict) and 'cheval' in item:
+                ch = item['cheval']
+                motifs = ', '.join(item.get('motifs', []))
+                elimines_lines.append(f"- N°{ch.get('numero', '?')} {ch.get('nom', '?')} ({motifs})")
+            elif isinstance(item, dict):
+                elimines_lines.append(f"- N°{item.get('numero', '?')} {item.get('nom', '?')}")
+
+        return PROMPT_TEMPLATE.format(
+            hippodrome=course.get('hippodrome', 'Inconnu'),
+            distance=course.get('distance') or '?',
+            nb_partants=course.get('nb_partants') or len(course.get('chevaux', [])),
+            terrain=course.get('terrain') or 'Standard',
+            top5_details="\n".join(top5_lines) if top5_lines else "Aucun cheval classé",
+            elimines_details="\n".join(elimines_lines) if elimines_lines else "Aucun éliminé",
+            confiance=confiance,
+        )
+
+    def _call_gemini(self, prompt: str, model: str) -> Optional[str]:
+        """Appelle Gemini pour générer le texte du rapport."""
+        if not self.client:
+            return None
+
+        response = self.client.models.generate_content(
+            model=model,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                temperature=self.temperature,
+                max_output_tokens=self.max_tokens,
+            )
+        )
+
+        text = getattr(response, 'text', None)
+        if text and text.strip():
+            return text.strip()
+
+        candidates = getattr(response, 'candidates', None) or []
+        parts_text = []
+        for candidate in candidates:
+            content = getattr(candidate, 'content', None)
+            if not content:
+                continue
+            for part in (getattr(content, 'parts', None) or []):
+                p_text = getattr(part, 'text', None)
+                if p_text and p_text.strip():
+                    parts_text.append(p_text.strip())
+
+        return "\n".join(parts_text) if parts_text else None
+
+    def _fallback_report(self, course: Dict[str, Any], pronostic: Dict[str, Any]) -> str:
+        """Génère un rapport synthétique local si Gemini est indisponible."""
+        top5 = pronostic.get('top5', [])
+        confiance = pronostic.get('confiance', 50.0)
+        hippodrome = course.get('hippodrome', 'LONAB')
+        distance = course.get('distance') or '?'
+
+        if not top5:
+            return f"Analyse locale ({hippodrome}, {distance}m) : aucun pronostic exploitable disponible."
+
+        favori = top5[0]
+        fav_str = f"N°{favori.get('numero', '?')} {favori.get('nom', '?')}"
+        autres = [f"N°{ch.get('numero', '?')} {ch.get('nom', '?')}" for ch in top5[1:5]]
+        autres_str = ", ".join(autres) if autres else "aucun challenger identifié"
+
+        conseil = "jeu simple gagnant/placé" if confiance >= 65 else "couplé ou trio élargi par prudence"
+        return (
+            f"Sur l'hippodrome de {hippodrome} ({distance}m), le modèle Hyperion V7 place "
+            f"{fav_str} en tête de sélection (méta-score {favori.get('meta_score', 0):.2f}). "
+            f"Les principaux opposants retenus dans le top 5 sont {autres_str}. "
+            f"Avec un indice de confiance estimé à {confiance:.1f}%, l'approche privilégiée "
+            f"reste un {conseil}."
+        )

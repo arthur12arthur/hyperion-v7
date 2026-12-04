@@ -67,17 +67,24 @@ class ExternalConsensusBuilder:
             log_error(f"❌ Erreur collecte externe : {e}")
             return {'sources': [], 'aggregation': {}}
 
-    def _build_search_query(self, nom_course: str, hippodrome: str, date: str) -> str:
+    def _build_search_query(self, nom_course: str, hippodrome: str, date: Optional[str]) -> str:
+        nom_course = str(nom_course or '')
+        hippodrome = str(hippodrome or '')
+        date_str = str(date or '')
+
         nom_simple = nom_course.split('-')[-1].strip() if '-' in nom_course else nom_course
         nom_simple = ' '.join(nom_simple.split()[:5])
 
-        try:
-            date_obj = datetime.strptime(date, '%Y-%m-%d')
-            date_fr  = date_obj.strftime('%d/%m/%Y')
-        except Exception:
-            date_fr = date
+        date_fr = date_str
+        if date_str:
+            try:
+                date_obj = datetime.strptime(date_str, '%Y-%m-%d')
+                date_fr  = date_obj.strftime('%d/%m/%Y')
+            except Exception:
+                date_fr = date_str
 
-        return f"pronostic {nom_simple} {hippodrome} {date_fr} turf PMU"
+        parts = ["pronostic", nom_simple, hippodrome, date_fr, "turf PMU"]
+        return ' '.join(p for p in parts if p)
 
     # ──────────────────────────────────────────────────────────────────
     #  CORRECTIF PRINCIPAL : extraction texte robuste depuis Gemini
@@ -126,11 +133,12 @@ class ExternalConsensusBuilder:
 
         models_fallback = [
             self.model_name,
+            'gemini-2.5-flash-lite',
+            'gemini-2.5-flash',
             'gemini-2.0-flash',
-            'gemini-1.5-flash',
         ]
         seen = set()
-        models_fallback = [m for m in models_fallback if not (m in seen or seen.add(m))]
+        models_fallback = [m for m in models_fallback if m and not (m in seen or seen.add(m))]
 
         prompt = self._build_extraction_prompt(query)
 
@@ -164,6 +172,12 @@ class ExternalConsensusBuilder:
                 except Exception as e:
                     err_str = str(e)
                     is_quota = '429' in err_str or 'RESOURCE_EXHAUSTED' in err_str
+                    is_model_error = (
+                        '404' in err_str
+                        or 'not found' in err_str.lower()
+                        or 'no longer available' in err_str.lower()
+                        or 'not supported' in err_str.lower()
+                    )
 
                     if is_quota:
                         delay_match = re.search(r'retry[^\d]*(\d+)', err_str, re.IGNORECASE)
@@ -174,9 +188,12 @@ class ExternalConsensusBuilder:
                             time.sleep(wait_sec)
                         else:
                             log_warning(f"⚠️ Quota épuisé sur {model} — passage au modèle suivant")
+                    elif is_model_error:
+                        log_warning(f"⚠️ Modèle {model} indisponible — passage au modèle suivant : {e}")
+                        break
                     else:
                         log_error(f"❌ Erreur Gemini Search ({model}) : {e}")
-                        return None  # Erreur non-quota → inutile de retry
+                        break  # Essayer le modèle suivant au lieu d'abandonner tout de suite
 
         log_error("❌ Tous les modèles Gemini ont échoué")
         return None

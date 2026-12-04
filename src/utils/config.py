@@ -3,11 +3,24 @@ import os
 import yaml
 from pathlib import Path
 
+try:
+    from dotenv import load_dotenv
+except ImportError:  # pragma: no cover
+    load_dotenv = None
+
 
 class ConfigManager:
     """Gestionnaire de configuration centralisé"""
 
     def __init__(self):
+        # Charger .env s'il existe à la racine ou dans config/
+        root = Path(__file__).parent.parent.parent
+        if load_dotenv is not None:
+            for env_file in (root / '.env', root / 'config' / '.env', root / 'config' / 'secrets.env'):
+                if env_file.exists():
+                    load_dotenv(env_file, override=False)
+                    break
+
         # Valeurs par défaut (si config.yaml absent)
         self._config = {
             'pipeline': {
@@ -115,21 +128,24 @@ class ConfigManager:
         self._load_yaml()
 
     def _load_yaml(self):
-        """Charge config.yaml depuis la racine du projet"""
+        """Charge config/config.yaml (ou config.yaml à la racine)"""
         root = Path(__file__).parent.parent.parent
-        yaml_path = root / 'config.yaml'
+        candidates = [
+            root / 'config' / 'config.yaml',
+            root / 'config' / 'config.yml',
+            root / 'config.yaml',
+            root / 'config.yml',
+        ]
+        yaml_path = next((p for p in candidates if p.exists()), None)
 
-        if not yaml_path.exists():
-            yaml_path = root / 'config.yml'
-
-        if yaml_path.exists():
+        if yaml_path is not None:
             try:
                 with open(yaml_path, 'r', encoding='utf-8') as f:
                     yaml_config = yaml.safe_load(f)
                 if yaml_config:
                     self._deep_merge(self._config, yaml_config)
             except Exception as e:
-                print(f"⚠️ Impossible de charger config.yaml : {e}")
+                print(f"⚠️ Impossible de charger {yaml_path} : {e}")
 
     def _deep_merge(self, base: dict, override: dict):
         """Fusionne override dans base récursivement"""
