@@ -36,7 +36,12 @@ class GeminiExtractor:
         else:
             primary = os.environ.get('GEMINI_MODEL') or config.get('gemini.model_vision', 'models/gemini-3.5-flash-lite')
             # liste de secours raisonnable
-            defaults = ['models/gemini-3.5-flash-lite', 'models/gemini-2.5-flash-lite']
+            defaults = [
+                'models/gemini-3.5-flash-lite',
+                'models/gemini-2.5-flash-lite',
+                'models/gemini-2.5-flash',
+                'models/gemini-2.0-flash',
+            ]
             # conserver l'ordre et éviter doublons
             seen = []
             for m in [primary] + defaults:
@@ -162,6 +167,12 @@ class GeminiExtractor:
             # remonter l'erreur (le logger principal gère la retry)
             log_error(f"❌ Erreur extraction Gemini : {err_str}")
             raise
+        finally:
+            if uploaded_file is not None and getattr(uploaded_file, 'name', None):
+                try:
+                    self.client.files.delete(name=uploaded_file.name)
+                except Exception:
+                    pass
 
     def _rate_limit(self):
         """Simple throttle par requests_per_minute"""
@@ -178,14 +189,18 @@ class GeminiExtractor:
         """Construit le prompt pour demander une extraction JSON structurée depuis le PDF uploadé.
 
         Le prompt demande explicitement un output JSON contenant au minimum une clé 'courses' qui est une
-        liste d'objets de course. Chaque course doit contenir: 'id'/'nom', 'hippodrome', 'date', 'participants' (liste).
+        liste d'objets de course. Chaque course doit contenir: 'id'/'nom', 'hippodrome', 'date', 'partants' (liste).
         """
         prompt = (
-            "Extrais en JSON structuré les informations des courses présentes dans le document PDF joint. "
+            "Extrais en JSON structuré toutes les courses hippiques présentes dans le document PDF joint. "
             "Le format de sortie doit être strictement JSON, sans balises markdown (pas de ```json). "
-            "Retourne un objet avec la clé 'courses' contenant une "
-            "liste. Chaque élément 'course' doit inclure au minimum: 'id' (ou 'nom'), 'hippodrome', 'date', et 'participants' "
-            "(liste d'objets avec au minimum 'numero' et 'nom'). N'inclue pas d'explications textuelles hors du JSON."
+            "Retourne un objet avec la clé 'courses' contenant une liste d'objets course. "
+            "Chaque objet course doit inclure : 'id', 'nom', 'hippodrome', 'date' (YYYY-MM-DD si possible), "
+            "'heure', 'distance' (entier en mètres), 'terrain', 'discipline', 'nb_partants' (entier), et 'partants' "
+            "(liste d'objets avec 'numero' (entier), 'nom', 'age' (entier ou null), 'sexe', "
+            "'poids' (nombre en kg ou null), 'corde' (entier ou null), 'forme' (chaîne musique ex: '1p2p3p'), "
+            "'gains' (entier en FCFA/euros ou 0), 'jockey', 'entraineur', 'proprietaire', 'cote' (nombre ou null)). "
+            "N'inclus aucune explication textuelle hors du JSON."
         )
         return prompt
 
@@ -216,7 +231,8 @@ class GeminiExtractor:
                 return None
 
             # Nettoyer les fences markdown éventuelles (```json ... ``` ou ``` ... ```)
-            cleaned_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
+            cleaned_text = re.sub(r"```(?:json)?\s*", "", text.strip())
+            cleaned_text = re.sub(r"```", "", cleaned_text).strip()
 
             # Première tentative : la réponse est déjà un JSON valide
             try:
@@ -250,19 +266,32 @@ class GeminiExtractor:
     def _validate_extracted_data(self, data: Any) -> bool:
         """Validation heuristique de la structure extraite.
 
-        Retourne True si la structure semble contenir des courses et des participants.
+        Retourne True si la structure semble contenir des courses et des partants/participants.
         """
+        def _has_partants(course_obj: Any) -> bool:
+            if not isinstance(course_obj, dict):
+                return False
+            for key in ('partants', 'participants', 'chevaux'):
+                val = course_obj.get(key)
+                if isinstance(val, list) and len(val) > 0:
+                    return True
+            if isinstance(course_obj.get('course'), dict):
+                return any(
+                    isinstance(course_obj.get(k), list) and len(course_obj.get(k)) > 0
+                    for k in ('partants', 'participants', 'chevaux')
+                )
+            return False
+
         try:
             if data is None:
                 return False
             if isinstance(data, list) and data:
-                # liste de courses attendue
-                return all(isinstance(item, dict) for item in data)
+                return any(_has_partants(item) for item in data)
             if isinstance(data, dict):
                 if 'courses' in data and isinstance(data['courses'], list) and data['courses']:
-                    return True
+                    return any(_has_partants(c) for c in data['courses'])
                 # parfois le JSON contient directement la course
-                if 'hippodrome' in data and 'participants' in data:
+                if ('hippodrome' in data or 'nom' in data or 'id' in data) and _has_partants(data):
                     return True
             return False
         except Exception:

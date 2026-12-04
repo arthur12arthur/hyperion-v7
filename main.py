@@ -6,6 +6,7 @@ Méta-Fusion → HADES → EV/Kelly → SQLite → Telegram
 """
 
 import os
+import re
 import sys
 import time
 import json
@@ -265,58 +266,109 @@ class HyperionPipeline:
 
         return courses
 
+    @staticmethod
+    def _parse_int(val: Any, default: Optional[int] = None) -> Optional[int]:
+        if val is None or isinstance(val, bool):
+            return default
+        if isinstance(val, int):
+            return val
+        if isinstance(val, float):
+            return int(val)
+        if isinstance(val, str):
+            digits = ''.join(ch for ch in val if ch.isdigit())
+            if digits:
+                try:
+                    return int(digits)
+                except ValueError:
+                    return default
+        return default
+
+    @staticmethod
+    def _parse_float(val: Any, default: Optional[float] = None) -> Optional[float]:
+        if val is None or isinstance(val, bool):
+            return default
+        if isinstance(val, (int, float)):
+            return float(val)
+        if isinstance(val, str):
+            s = val.strip().replace(',', '.')
+            m = re.search(r'\d+(?:\.\d+)?', s)
+            if m:
+                try:
+                    return float(m.group(0))
+                except ValueError:
+                    return default
+        return default
+
     def _build_course_dict(self, raw: Dict[str, Any], index: int) -> Optional[Dict[str, Any]]:
         try:
             if 'course' in raw and isinstance(raw['course'], dict):
-                meta     = raw['course']
-                partants = raw.get('partants', [])
+                meta = raw['course']
+                partants = (
+                    raw.get('partants')
+                    or raw.get('participants')
+                    or raw.get('chevaux')
+                    or meta.get('partants')
+                    or meta.get('participants')
+                    or meta.get('chevaux')
+                    or []
+                )
             else:
-                meta     = raw
-                partants = raw.get('partants', raw.get('chevaux', []))
+                meta = raw
+                partants = (
+                    raw.get('partants')
+                    or raw.get('participants')
+                    or raw.get('chevaux')
+                    or []
+                )
+
+            if not isinstance(partants, list) or not partants:
+                return None
 
             chevaux = []
-            for p in partants:
+            for idx_p, p in enumerate(partants, 1):
+                if not isinstance(p, dict):
+                    continue
                 # Extraction robuste des gains : accepter plusieurs variantes de noms
                 gains_val = (
                     p.get('gains_totaux') or p.get('gains') or p.get('gains_total') or
                     p.get('prize_money') or p.get('gainsTotal') or p.get('total_gains') or 0
                 )
-
-                # Essayer de convertir en int si chaîne contenant chiffres
-                try:
-                    if isinstance(gains_val, str):
-                        # supprimer séparateurs et tout ce qui n'est pas chiffre
-                        cleaned = ''.join(ch for ch in gains_val if (ch.isdigit()))
-                        gains_val = int(cleaned) if cleaned else 0
-                except Exception:
-                    gains_val = 0
+                gains_int = self._parse_int(gains_val, default=0) or 0
+                numero = self._parse_int(p.get('numero'), default=idx_p) or idx_p
 
                 cheval = {
-                    'numero':       p.get('numero', 0),
-                    'nom':          p.get('nom', f"Cheval{p.get('numero', index)}"),
-                    'age':          p.get('age'),
+                    'numero':       numero,
+                    'nom':          p.get('nom') or f"Cheval {numero}",
+                    'age':          self._parse_int(p.get('age')),
                     'sexe':         p.get('sexe'),
-                    'poids':        p.get('poids'),
-                    'corde':        p.get('corde'),
-                    'forme':        p.get('forme'),
-                    'gains':        gains_val,
-                    'gains_totaux': gains_val,   # clé utilisée par le filtre
+                    'poids':        self._parse_float(p.get('poids')),
+                    'corde':        self._parse_int(p.get('corde')),
+                    'forme':        p.get('forme') if isinstance(p.get('forme'), str) else (str(p.get('forme')) if p.get('forme') is not None else None),
+                    'gains':        gains_int,
+                    'gains_totaux': gains_int,   # clé utilisée par le filtre
                     'jockey':       p.get('jockey'),
                     'entraineur':   p.get('entraineur'),
                     'proprietaire': p.get('proprietaire'),
-                    'cote':         p.get('cote'),
+                    'cote':         self._parse_float(p.get('cote')),
                 }
                 chevaux.append(cheval)
 
+            if not chevaux:
+                return None
+
+            nom_course = meta.get('nom') or meta.get('id') or meta.get('id_course') or f"Course_{index}"
+            id_course = meta.get('id') or meta.get('nom') or meta.get('id_course') or f"Course_{index}"
+
             return {
-                'id_course':   meta.get('nom', f"Course_{index}"),
-                'hippodrome':  meta.get('hippodrome', 'LONAB'),
+                'id_course':   id_course,
+                'nom':         nom_course,
+                'hippodrome':  meta.get('hippodrome') or 'LONAB',
                 'date':        meta.get('date'),
                 'heure':       meta.get('heure'),
-                'distance':    meta.get('distance'),
+                'distance':    self._parse_int(meta.get('distance')),
                 'terrain':     meta.get('terrain'),
                 'discipline':  meta.get('discipline'),
-                'nb_partants': meta.get('nb_partants', len(chevaux)),
+                'nb_partants': self._parse_int(meta.get('nb_partants'), default=len(chevaux)) or len(chevaux),
                 'chevaux':     chevaux,
             }
 
@@ -350,7 +402,7 @@ class HyperionPipeline:
         chevaux_scores = self.scorer.score_chevaux(chevaux_retenus, course)
 
         # Étape 5 : Monte Carlo
-        mc_result    = self.monte_carlo.simulate(chevaux_scores)
+        mc_result    = self.monte_carlo.simulate(chevaux_scores, course_id=course.get('id_course', 'default'))
         simulations  = mc_result.get('simulations', [])
         consensus_mc = mc_result.get('consensus', chevaux_scores[:5])
 
@@ -374,8 +426,11 @@ class HyperionPipeline:
 
         # ── Enrichissement top5 avec données originales ──────────────────
         scores_par_numero = {ch['numero']: ch for ch in chevaux_scores}
+        all_par_numero = {ch['numero']: ch for ch in chevaux}
         for ch in top5_final:
-            original = scores_par_numero.get(ch['numero'], {})
+            original = scores_par_numero.get(ch['numero']) or all_par_numero.get(ch['numero'], {})
+            if (not ch.get('nom') or str(ch.get('nom')).startswith('Cheval ')) and original.get('nom'):
+                ch['nom'] = original['nom']
             ch.setdefault('cote',         original.get('cote'))
             ch.setdefault('forme',        original.get('forme'))
             ch.setdefault('score_global', original.get('score_global'))
@@ -405,6 +460,7 @@ class HyperionPipeline:
 
         return {
             'course':         course,
+            'chevaux_scores': chevaux_scores,
             'top5_final':     top5_final,
             'elimines':       chevaux_elimines,
             'hades':          hades_result,

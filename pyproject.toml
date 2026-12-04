@@ -19,6 +19,9 @@ dependencies = [
     "firebase-admin==6.5.0",
     "beautifulsoup4==4.12.3",
     "lxml==5.2.1",
+    "PyPDF2==3.0.1",
+    "google-genai==2.0.1",
+    "sqlalchemy==2.0.36",
     "python-dotenv==1.0.1",
     "pyyaml==6.0.1",
 ]

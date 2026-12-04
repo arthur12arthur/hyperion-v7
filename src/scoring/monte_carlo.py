@@ -94,9 +94,11 @@ class MonteCarloSimulator:
         # Générer seed déterministe
         seed = self._generate_seed(course_id) if self.deterministic else None
 
-        if seed:
-            np.random.seed(seed)
+        if seed is not None:
+            rng = np.random.default_rng(seed)
             logger.info(f"🔢 Seed déterministe : {seed}")
+        else:
+            rng = np.random.default_rng()
 
         # Extraire scores de base
         scores_base = np.array([ch.get('score_global', 0) for ch in chevaux])
@@ -108,7 +110,7 @@ class MonteCarloSimulator:
 
         for i in range(self.nb_simulations):
             # Ajouter variance aléatoire
-            variance = np.random.normal(0, self.variance_std, size=len(scores_base))
+            variance = rng.normal(0, self.variance_std, size=len(scores_base))
             scores_simules = scores_base + variance
 
             # Trier par score

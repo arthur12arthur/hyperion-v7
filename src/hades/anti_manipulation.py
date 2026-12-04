@@ -115,7 +115,13 @@ class HADESModule:
             nom = cheval['nom']
             cote_affichee = cheval.get('cote')
             cote_theorique = cheval.get('cote_theorique')
-            
+
+            try:
+                cote_affichee = float(cote_affichee) if cote_affichee is not None else None
+                cote_theorique = float(cote_theorique) if cote_theorique is not None else None
+            except (TypeError, ValueError):
+                continue
+
             if not cote_affichee or not cote_theorique:
                 continue
             

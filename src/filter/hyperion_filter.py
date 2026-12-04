@@ -3,7 +3,7 @@ Hyperion V7 - Filtre Préalable
 Élimination chevaux sans chance avant analyse lourde
 """
 
-from typing import List, Dict, Any, Tuple
+from typing import List, Dict, Any, Tuple, Optional
 from datetime import datetime
 
 from ..utils.config import config
@@ -79,8 +79,13 @@ class HyperionFilter:
                 'elimine': score_elimination >= 3  # Seuil : 3+ motifs = élimination
             })
         
-        # Trier par cote (favoris en premier)
-        evaluations.sort(key=lambda x: x['cheval'].get('cote', 999))
+        # Trier par cote (favoris en premier) — protection None et chaînes
+        def _sort_cote(eval_item: Dict[str, Any]) -> float:
+            raw_cote = eval_item['cheval'].get('cote')
+            parsed = self._to_float(raw_cote)
+            return parsed if (parsed is not None and parsed > 0) else 999.0
+
+        evaluations.sort(key=_sort_cote)
         
         # Forcer conservation top N par cote (sécurité)
         for i in range(min(self.force_keep_top, len(evaluations))):
@@ -111,7 +116,7 @@ class HyperionFilter:
                 reintegre = chevaux_elimines.pop(0)
                 chevaux_retenus.append(reintegre['cheval'])
                 log_warning(
-                    f"⚠️ Réintégration {reintegre['cheval']['nom']} "
+                    f"⚠️ Réintégration {reintegre['cheval'].get('nom', '?')} "
                     f"(minimum {self.min_chevaux_retenus} chevaux)"
                 )
         
@@ -154,16 +159,17 @@ class HyperionFilter:
         except Exception:
             gains = 0
 
-        forme = cheval.get('forme', '')
-        
+        forme_raw = cheval.get('forme')
+        forme = forme_raw if isinstance(forme_raw, str) else (str(forme_raw) if forme_raw is not None else '')
+
         if gains < self.gains_min and forme:
             # Parser forme
             positions = self._parse_forme(forme)
-            
+
             if positions:
                 # Vérifier N dernières courses
                 dernieres = positions[:self.nb_courses_forme_check]
-                
+
                 # Toutes > place max ?
                 if all(p > self.derniere_place_max for p in dernieres):
                     motifs.append(
@@ -171,18 +177,18 @@ class HyperionFilter:
                         f"aucun top {self.derniere_place_max} sur {len(dernieres)} dernières courses"
                     )
                     score += 1
-        
+
         # CRITÈRE 2 : Cote implicite trop élevée
-        cote = cheval.get('cote')
-        if cote and cote > self.cote_implicite_max:
+        cote = self._to_float(cheval.get('cote'))
+        if cote is not None and cote > self.cote_implicite_max:
             motifs.append(f"Cote > {self.cote_implicite_max}/1 (outsider extrême)")
             score += 1
-        
+
         # CRITÈRE 3 : Aucune performance récente
         if not forme or len(forme.strip()) < 2:
             motifs.append("Aucune forme récente disponible")
             score += 1
-        
+
         # CRITÈRE 4 : Forme catastrophique (que des mauvaises places)
         if forme:
             positions = self._parse_forme(forme)
@@ -191,11 +197,28 @@ class HyperionFilter:
                 if all(p > 10 for p in positions[:5]):
                     motifs.append("Forme catastrophique (que des places > 10e)")
                     score += 2  # Poids double
-        
+
         # CRITÈRE 5 : Jockey très faible (si stats disponibles)
         # TODO : Implémenter quand base stats jockeys sera disponible
-        
+
         return score, motifs
+
+    @staticmethod
+    def _to_float(val: Any) -> Optional[float]:
+        if val is None or isinstance(val, bool):
+            return None
+        if isinstance(val, (int, float)):
+            return float(val)
+        if isinstance(val, str):
+            import re
+            s = val.strip().replace(',', '.')
+            m = re.search(r'\d+(?:\.\d+)?', s)
+            if m:
+                try:
+                    return float(m.group(0))
+                except ValueError:
+                    return None
+        return None
     
     def _parse_forme(self, forme: str) -> List[int]:
         """
@@ -214,6 +237,8 @@ class HyperionFilter:
             >>> _parse_forme("1p4aDp")
             [1, 4, 99, 99]
         """
+        if not isinstance(forme, str):
+            return []
         positions = []
         
         # Nettoyer

@@ -3,6 +3,7 @@ Hyperion V7 - Module Financier
 Calcul Expected Value (EV) et Kelly fractionné
 """
 
+import html
 from typing import List, Dict, Any
 import numpy as np
 
@@ -66,7 +67,11 @@ class EVKellyCalculator:
                 continue
             
             cote_affichee = cheval_full.get('cote')
-            
+            try:
+                cote_affichee = float(cote_affichee) if cote_affichee is not None else None
+            except (TypeError, ValueError):
+                cote_affichee = None
+
             if not cote_affichee or cote_affichee <= 1.0:
                 continue
             
@@ -206,32 +211,33 @@ class EVKellyCalculator:
             Message formaté
         """
         
-        chevaux = ev_kelly_data['chevaux']
-        value_bets = ev_kelly_data['value_bets']
-        
-        message = "💰 **ANALYSE FINANCIÈRE**\n\n"
-        
+        chevaux = ev_kelly_data.get('chevaux', {})
+        value_bets = ev_kelly_data.get('value_bets', [])
+
+        message = "💰 <b>ANALYSE FINANCIÈRE</b>\n\n"
+
         # Top 3 (ou top 5)
         limit = 3 if top3_only else 5
         chevaux_sorted = sorted(chevaux.values(), key=lambda x: x['ev'], reverse=True)
-        
+
         for i, cheval in enumerate(chevaux_sorted[:limit], 1):
             emoji_value = "💎" if cheval['is_value_bet'] else "📊"
-            
-            message += f"{emoji_value} **N°{cheval['numero']} {cheval['nom']}**\n"
+            nom_safe = html.escape(str(cheval.get('nom', '?')))
+
+            message += f"{emoji_value} <b>N°{cheval['numero']} {nom_safe}</b>\n"
             message += f"   Cote : {cheval['cote_affichee']:.1f} (théorique {cheval['cote_theorique']:.1f})\n"
             message += f"   EV : {cheval['ev_pct']:+.1f}%\n"
-            
+
             if cheval['is_value_bet']:
                 message += f"   ⚡ VALUE BET détecté !\n"
                 message += f"   Kelly : {cheval['kelly_cappe']*100:.1f}%\n"
                 message += f"   Mise (1000) : {cheval['mises']['capital_1000']:.0f} FCFA\n"
-            
+
             message += f"   Risque : {cheval['risque']}\n\n"
-        
+
         if not value_bets:
             message += "ℹ️ Aucun value bet identifié.\n"
-        
-        message += "\n⚠️ **AUCUN MONTANT DE MISE N'EST RECOMMANDÉ PAR LE SYSTÈME**\n"
-        
+
+        message += "\n⚠️ <b>AUCUN MONTANT DE MISE N'EST RECOMMANDÉ PAR LE SYSTÈME</b>\n"
+
         return message

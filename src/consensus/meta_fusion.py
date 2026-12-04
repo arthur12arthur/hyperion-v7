@@ -66,27 +66,39 @@ class MetaFusion:
         log_processing(f"🎯 {len(candidats)} candidats pour méta-fusion")
         
         # Calculer méta-scores
+        has_external = bool(external_stats)
+        if has_external:
+            total_w = self.weight_internal + self.weight_external
+            if total_w > 0:
+                w_internal = self.weight_internal / total_w
+                w_external = self.weight_external / total_w
+            else:
+                w_internal, w_external = 0.5, 0.5
+        else:
+            # Si aucune source externe disponible, ne pas diviser le score MC par 2
+            w_internal, w_external = 1.0, 0.0
+
         meta_scores = []
-        
+
         for numero in candidats:
             # Score interne (Monte Carlo)
             score_mc = self._get_mc_score(numero, consensus_mc)
-            
+
             # Score externe
             score_ext = self._get_external_score(numero, external_stats)
-            
+
             # Méta-score fusionné
             meta_score = (
-                score_mc * self.weight_internal +
-                score_ext * self.weight_external
+                score_mc * w_internal +
+                score_ext * w_external
             )
-            
+
             # Déterminer si ROBUSTE
             robuste = meta_score >= self.threshold_robuste
-            
+
             # Récupérer nom
             nom = self._get_nom_from_mc(numero, consensus_mc)
-            
+
             meta_scores.append({
                 'numero': numero,
                 'nom': nom,
@@ -181,33 +193,34 @@ class MetaFusion:
             Liste réordonnée
         """
         
-        # Identifier ex-aequo
-        for i in range(len(meta_scores) - 1):
-            for j in range(i + 1, len(meta_scores)):
+        if not simulations or len(meta_scores) < 2:
+            return meta_scores
+
+        # Passe adjacente répétée (type tri à bulles) pour préserver l'ordre global
+        for _ in range(len(meta_scores)):
+            swapped = False
+            for i in range(len(meta_scores) - 1):
                 ch1 = meta_scores[i]
-                ch2 = meta_scores[j]
-                
-                # Écart faible ?
+                ch2 = meta_scores[i + 1]
+
                 if abs(ch1['meta_score'] - ch2['meta_score']) < 0.05:
-                    # Comparer dans simulations
                     wins_ch1 = 0
                     wins_ch2 = 0
-                    
+
                     for sim in simulations:
                         top5 = sim['top5']
-                        
                         if ch1['numero'] in top5 and ch2['numero'] in top5:
                             pos1 = top5.index(ch1['numero'])
                             pos2 = top5.index(ch2['numero'])
-                            
                             if pos1 < pos2:
                                 wins_ch1 += 1
                             elif pos2 < pos1:
                                 wins_ch2 += 1
-                    
-                    # Inverser si ch2 gagne plus souvent
+
                     if wins_ch2 > wins_ch1:
-                        # Swap
-                        meta_scores[i], meta_scores[j] = meta_scores[j], meta_scores[i]
-        
+                        meta_scores[i], meta_scores[i + 1] = meta_scores[i + 1], meta_scores[i]
+                        swapped = True
+            if not swapped:
+                break
+
         return meta_scores

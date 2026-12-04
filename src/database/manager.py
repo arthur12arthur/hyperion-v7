@@ -99,48 +99,58 @@ class DatabaseManager:
         ev_kelly    = result.get('ev_kelly', {})
 
         try:
-            course_id = course_data.get('id_course', f"course_{target_date}")
+            raw_course_id = course_data.get('id_course', f"course_{target_date}")
+            date_prefix = target_date.strftime('%Y%m%d')
+            if str(raw_course_id).startswith(date_prefix):
+                course_id = str(raw_course_id)
+            else:
+                course_id = f"{date_prefix}_{raw_course_id}"
+
             date_dt   = datetime.combine(target_date, datetime.min.time())
 
             course_obj = self.create_course(
                 course_id   = course_id,
                 date        = date_dt,
                 hippodrome  = course_data.get('hippodrome', 'LONAB'),
-                nom_course  = course_data.get('id_course', 'Course'),
-                nb_partants = course_data.get('nb_partants', 0),
+                nom_course  = course_data.get('nom') or course_data.get('id_course', 'Course'),
+                nb_partants = course_data.get('nb_partants', 0) or 0,
                 distance    = course_data.get('distance'),
                 terrain     = course_data.get('terrain'),
             )
 
+            # Préférer les chevaux scorés s'ils sont disponibles
+            chevaux_source = result.get('chevaux_scores') or course_data.get('chevaux', [])
             chevaux_data = []
-            for ch in course_data.get('chevaux', []):
+            for ch in chevaux_source:
                 chevaux_data.append({
-                    'numero'           : ch.get('numero', 0),
-                    'nom'              : ch.get('nom', '?'),
-                    'age'              : ch.get('age'),
-                    'sexe'             : ch.get('sexe'),
-                    'poids'            : ch.get('poids'),
-                    'corde'            : ch.get('corde'),
-                    'forme'            : ch.get('forme'),
-                    'gains_totaux'     : ch.get('gains'),
-                    'jockey'           : ch.get('jockey'),
-                    'entraineur'       : ch.get('entraineur'),
-                    'proprietaire'     : ch.get('proprietaire'),
-                    'cote_affichee'    : ch.get('cote'),
-                    'score_global'     : ch.get('score_global'),
-                    'score_historique' : ch.get('score_historique'),
-                    'score_forme'      : ch.get('score_forme'),
-                    'score_handicap'   : ch.get('score_handicap'),
-                    'score_fraicheur'  : ch.get('score_fraicheur'),
+                    'numero'                 : ch.get('numero', 0),
+                    'nom'                    : ch.get('nom', '?'),
+                    'age'                    : ch.get('age'),
+                    'sexe'                   : ch.get('sexe'),
+                    'poids'                  : ch.get('poids'),
+                    'corde'                  : ch.get('corde'),
+                    'forme'                  : ch.get('forme'),
+                    'gains_totaux'           : ch.get('gains_totaux', ch.get('gains')),
+                    'jockey'                 : ch.get('jockey'),
+                    'entraineur'             : ch.get('entraineur'),
+                    'proprietaire'           : ch.get('proprietaire'),
+                    'cote_affichee'          : ch.get('cote'),
+                    'score_global'           : ch.get('score_global'),
+                    'score_historique'       : ch.get('score_historique'),
+                    'score_forme'            : ch.get('score_forme'),
+                    'score_terrain_distance' : ch.get('score_terrain_distance'),
+                    'score_handicap'         : ch.get('score_handicap'),
+                    'score_fraicheur'        : ch.get('score_fraicheur'),
                 })
 
             if chevaux_data:
-                self.bulk_create_chevaux(course_obj.id, chevaux_data)
+                self.upsert_chevaux(course_obj.id, chevaux_data)
 
+            nb_sims = int(config.get('monte_carlo.nb_simulations', 10000))
             self.create_prediction(
                 course_id             = course_obj.id,
                 top5_final            = top5_final,
-                nb_simulations        = 10000,
+                nb_simulations        = nb_sims,
                 version_hyperion      = '7.0.0',
                 ev_kelly_data         = ev_kelly,
                 niveau_alerte_hades   = hades.get('niveau_global', 'green'),
@@ -149,11 +159,15 @@ class DatabaseManager:
 
             for signal in hades.get('signaux', []):
                 self.create_signal_manipulation(
-                    course_id     = course_obj.id,
-                    cheval_numero = signal.get('numero', 0),
-                    type_signal   = signal.get('type', 'INCONNU'),
-                    niveau        = signal.get('niveau', 'green'),
-                    message       = signal.get('message', ''),
+                    course_id      = course_obj.id,
+                    cheval_numero  = signal.get('cheval_numero', signal.get('numero', 0)),
+                    type_signal    = signal.get('type', 'INCONNU'),
+                    niveau         = signal.get('niveau', 'green'),
+                    message        = signal.get('message', ''),
+                    cheval_nom     = signal.get('cheval_nom'),
+                    cote_affichee  = signal.get('cote_affichee'),
+                    cote_theorique = signal.get('cote_theorique'),
+                    ecart_pct      = signal.get('ecart_pct'),
                 )
 
             log_success(f"✅ DB : pronostic sauvegardé — {course_id}")
@@ -268,6 +282,36 @@ class DatabaseManager:
         finally:
             session.close()
 
+    def upsert_chevaux(self, course_id: int, chevaux_data: List[Dict]) -> List[Cheval]:
+        """Crée ou met à jour les chevaux d'une course (évite IntegrityError sur re-run)."""
+        session = self.get_session()
+        try:
+            existing_by_num = {
+                ch.numero: ch
+                for ch in session.query(Cheval).filter_by(course_id=course_id).all()
+            }
+            result_objs = []
+            for data in chevaux_data:
+                num = data.get('numero')
+                if num in existing_by_num:
+                    obj = existing_by_num[num]
+                    for k, v in data.items():
+                        if hasattr(obj, k) and v is not None:
+                            setattr(obj, k, v)
+                    result_objs.append(obj)
+                else:
+                    obj = Cheval(course_id=course_id, **data)
+                    session.add(obj)
+                    result_objs.append(obj)
+            session.commit()
+            return result_objs
+        except Exception as e:
+            session.rollback()
+            log_error(f"Erreur upsert chevaux : {e}")
+            raise
+        finally:
+            session.close()
+
     def get_chevaux_by_course(self, course_id: int, filtres: bool = False) -> List[Cheval]:
         session = self.get_session()
         try:
@@ -281,7 +325,7 @@ class DatabaseManager:
     def update_cheval_scores(self, cheval_id: int, scores: Dict[str, float]):
         session = self.get_session()
         try:
-            cheval = session.query(Cheval).get(cheval_id)
+            cheval = session.get(Cheval, cheval_id)
             if not cheval:
                 raise ValueError(f"Cheval {cheval_id} introuvable")
             for key, value in scores.items():
@@ -349,7 +393,7 @@ class DatabaseManager:
     def mark_telegram_sent(self, prediction_id: int):
         session = self.get_session()
         try:
-            prediction = session.query(Prediction).get(prediction_id)
+            prediction = session.get(Prediction, prediction_id)
             if prediction:
                 prediction.rapport_telegram_sent      = True
                 prediction.rapport_telegram_timestamp = datetime.utcnow()

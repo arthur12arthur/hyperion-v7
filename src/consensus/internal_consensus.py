@@ -44,6 +44,14 @@ class InternalConsensusBuilder:
             }
         """
         
+        if not chevaux:
+            return {
+                'variantes': [],
+                'consensus_borda': [],
+                'scores_borda': {},
+                'nb_variantes': self.nb_variantes,
+            }
+
         log_processing(f"🔄 Génération {self.nb_variantes} variantes modèle")
         
         # Générer variantes
@@ -104,10 +112,10 @@ class InternalConsensusBuilder:
             return scorer
         
         # Variantes 1+ : variation aléatoire contrôlée
-        np.random.seed(42 + variant_index)  # Seed fixe par variante
-        
+        rng = np.random.default_rng(42 + variant_index)  # Seed fixe par variante
+
         # Appliquer variation ±5% sur chaque poids
-        variation = np.random.uniform(
+        variation = rng.uniform(
             1 - self.variation_pct,
             1 + self.variation_pct,
             size=5

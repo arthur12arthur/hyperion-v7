@@ -3,7 +3,8 @@ Hyperion V7 - Scoring Multicritère
 Calcul scores base pour chaque cheval (5 dimensions)
 """
 
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
+import re
 import numpy as np
 
 from ..utils.config import config
@@ -42,6 +43,9 @@ class BaseScorer:
     ) -> List[Dict[str, Any]]:
         """Calcule scores pour tous les chevaux"""
 
+        if not chevaux:
+            return []
+
         logger.info(f"📊 Calcul scores pour {len(chevaux)} chevaux")
 
         chevaux_scores = []
@@ -63,21 +67,54 @@ class BaseScorer:
 
             cheval_scored = cheval.copy()
             cheval_scored.update({
-                'score_historique':       round(score_hist, 2),
-                'score_forme':            round(score_forme, 2),
-                'score_terrain_distance': round(score_terrain, 2),
-                'score_handicap':         round(score_handicap, 2),
-                'score_fraicheur':        round(score_fraicheur, 2),
-                'score_global':           round(score_global, 2)
+                'score_historique':       round(float(score_hist), 2),
+                'score_forme':            round(float(score_forme), 2),
+                'score_terrain_distance': round(float(score_terrain), 2),
+                'score_handicap':         round(float(score_handicap), 2),
+                'score_fraicheur':        round(float(score_fraicheur), 2),
+                'score_global':           round(float(score_global), 2)
             })
 
             chevaux_scores.append(cheval_scored)
 
         chevaux_scores.sort(key=lambda x: x['score_global'], reverse=True)
 
-        log_success(f"✅ Scores calculés, meilleur: {chevaux_scores[0]['nom']} ({chevaux_scores[0]['score_global']}/10)")
+        log_success(f"✅ Scores calculés, meilleur: {chevaux_scores[0].get('nom', '?')} ({chevaux_scores[0]['score_global']}/10)")
 
         return chevaux_scores
+
+    @staticmethod
+    def _to_float(val: Any) -> Optional[float]:
+        if val is None or isinstance(val, bool):
+            return None
+        if isinstance(val, (int, float)):
+            return float(val)
+        if isinstance(val, str):
+            s = val.strip().replace(',', '.')
+            m = re.search(r'\d+(?:\.\d+)?', s)
+            if m:
+                try:
+                    return float(m.group(0))
+                except ValueError:
+                    return None
+        return None
+
+    @staticmethod
+    def _to_int(val: Any) -> Optional[int]:
+        if val is None or isinstance(val, bool):
+            return None
+        if isinstance(val, int):
+            return val
+        if isinstance(val, float):
+            return int(val)
+        if isinstance(val, str):
+            digits = ''.join(ch for ch in val if ch.isdigit())
+            if digits:
+                try:
+                    return int(digits)
+                except ValueError:
+                    return None
+        return None
 
     def _score_historique(self, cheval: Dict[str, Any]) -> float:
         """Score historique basé sur cote, gains, numéro — Échelle 0-10"""
@@ -85,8 +122,8 @@ class BaseScorer:
         score = 0.0
 
         # 1. Cote (50%)
-        cote = cheval.get('cote')
-        if cote:
+        cote = self._to_float(cheval.get('cote'))
+        if cote is not None and cote > 0:
             score_cote = 10.0 * np.exp(-0.15 * (cote - 1.5))
             score_cote = np.clip(score_cote, 0, 10)
             score += score_cote * 0.50
@@ -94,7 +131,8 @@ class BaseScorer:
             score += 5.0 * 0.50
 
         # 2. Gains (30%)
-        gains = cheval.get('gains_totaux', 0) or 0
+        gains_raw = cheval.get('gains_totaux', cheval.get('gains', 0))
+        gains = self._to_float(gains_raw) or 0.0
         if gains > 0:
             score_gains = 10.0 * (1 - np.exp(-gains / 100000))
             score_gains = np.clip(score_gains, 0, 10)
@@ -103,11 +141,11 @@ class BaseScorer:
             score += 3.0 * 0.30
 
         # 3. Numéro corde (20%) — protection None explicite
-        numero = cheval.get('numero')
-        numero = int(numero) if numero is not None else 10
+        numero = self._to_int(cheval.get('numero'))
+        numero = numero if numero is not None else 10
 
-        corde = cheval.get('corde')
-        corde = int(corde) if corde is not None else numero
+        corde = self._to_int(cheval.get('corde'))
+        corde = corde if corde is not None else numero
 
         if corde <= 3:
             score_corde = 8.0
@@ -120,13 +158,13 @@ class BaseScorer:
 
         score += score_corde * 0.20
 
-        return np.clip(score, 0, 10)
+        return float(np.clip(score, 0, 10))
 
     def _score_forme_recente(self, cheval: Dict[str, Any]) -> float:
         """Score forme récente basé sur musique — Échelle 0-10"""
 
-        forme = cheval.get('forme', '')
-        if not forme:
+        forme = cheval.get('forme')
+        if not forme or not isinstance(forme, str):
             return 5.0
 
         positions = self._parse_forme(forme)
@@ -152,31 +190,30 @@ class BaseScorer:
             else:
                 scores_positions.append(self.forme_params.get('position_sup_6', 2.5))
 
-        score_base = np.mean(scores_positions)
+        score_base = float(np.mean(scores_positions))
 
         # Ajustement cote
-        cote = cheval.get('cote')
-        if cote:
+        cote = self._to_float(cheval.get('cote'))
+        if cote is not None and cote > 0:
             if score_base > 8.0 and cote > 10.0:
                 score_base *= 0.90
             elif score_base < 4.0 and cote < 4.0:
                 score_base *= 1.10
 
         # Ajustement âge — protection None
-        age = cheval.get('age')
+        age = self._to_int(cheval.get('age'))
         if age is not None:
-            age = int(age)
             if age < 3:
                 score_base *= 0.95
             elif age > 10:
                 score_base *= 0.90
 
         # Ajustement poids — protection None
-        poids = cheval.get('poids')
-        if poids is not None and float(poids) > 60:
+        poids = self._to_float(cheval.get('poids'))
+        if poids is not None and poids > 60:
             score_base *= 0.95
 
-        return np.clip(score_base, 0, 10)
+        return float(np.clip(score_base, 0, 10))
 
     def _score_terrain_distance(
         self,
@@ -185,7 +222,7 @@ class BaseScorer:
     ) -> float:
         """Score aptitude terrain/distance — Échelle 0-10"""
 
-        distance = course_info.get('distance') or 2400
+        distance = self._to_int(course_info.get('distance')) or 2400
 
         if distance > 2500:
             score_dist = 7.5
@@ -199,11 +236,11 @@ class BaseScorer:
         score = score_dist * 0.60
 
         # Corde — protection None
-        numero = cheval.get('numero')
-        numero = int(numero) if numero is not None else 10
+        numero = self._to_int(cheval.get('numero'))
+        numero = numero if numero is not None else 10
 
-        corde = cheval.get('corde')
-        corde = int(corde) if corde is not None else numero
+        corde = self._to_int(cheval.get('corde'))
+        corde = corde if corde is not None else numero
 
         if corde <= 2:
             score_corde = 8.0
@@ -216,17 +253,16 @@ class BaseScorer:
 
         score += score_corde * 0.40
 
-        return np.clip(score, 0, 10)
+        return float(np.clip(score, 0, 10))
 
     def _score_handicap(self, cheval: Dict[str, Any]) -> float:
         """Score handicap (poids) — Échelle 0-10"""
 
-        poids = cheval.get('poids')
+        poids = self._to_float(cheval.get('poids'))
 
         if poids is None:
             return 7.5  # Neutre si pas de poids (trot)
 
-        poids     = float(poids)
         poids_ref    = float(self.handicap_params.get('poids_reference', 58.0))
         penalite_kg  = float(self.handicap_params.get('penalite_par_kg', 0.4))
         ecart_poids  = poids - poids_ref
@@ -236,17 +272,15 @@ class BaseScorer:
         else:
             score = 7.5 - ecart_poids * penalite_kg
 
-        return np.clip(score, 0, 10)
+        return float(np.clip(score, 0, 10))
 
     def _score_fraicheur(self, cheval: Dict[str, Any]) -> float:
         """Score fraîcheur (âge optimal) — Échelle 0-10"""
 
-        age = cheval.get('age')
+        age = self._to_int(cheval.get('age'))
 
         if age is None:
             return 6.5  # Neutre
-
-        age = int(age)
 
         age_min      = self.fraicheur_params.get('age_ideal_min', 4)
         age_max      = self.fraicheur_params.get('age_ideal_max', 6)

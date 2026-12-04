@@ -149,25 +149,25 @@ class LONABScraper:
         for attempt in range(1, self.retry_attempts + 1):
             try:
                 resp = requests.get(
-                    self.INDEX_URL,
+                    self.base_url,
                     headers=self.headers,
                     timeout=self.timeout,
                     allow_redirects=True
                 )
                 if resp.status_code == 200:
                     return resp.text
-                logger.warning(f"Page index HTTP {resp.status_code} (tentative {attempt})")
+                logger.warning(f"Page index HTTP {resp.status_code} (tentative {attempt}/{self.retry_attempts})")
 
             except requests.exceptions.Timeout:
                 log_warning(f"Timeout page index (tentative {attempt}/{self.retry_attempts})")
 
             except requests.exceptions.RequestException as e:
-                log_error(f"Erreur réseau page index : {e}")
-                return None
+                log_warning(f"Erreur réseau page index (tentative {attempt}/{self.retry_attempts}) : {e}")
 
             if attempt < self.retry_attempts:
                 time.sleep(self.retry_delay)
 
+        log_error("Échec récupération page index LONAB après toutes les tentatives")
         return None
 
     # ════════════════════════════════════════════════════════════════════
@@ -195,6 +195,8 @@ class LONABScraper:
             f"{dd}-{mm}_{yyyy}",   # 12-05_2026  (tiret day-month, underscore avant année)
             f"{dd}_{mm}_{yyyy}",   # 12_05_2026  (tout underscores)
             f"{dd}_{mm}-{yyyy}",   # 12_05-2026  (variante mixte inverse)
+            f"{yyyy}-{mm}-{dd}",   # 2026-05-12  (format ISO)
+            f"{yyyy}_{mm}_{dd}",   # 2026_05_12  (format ISO underscores)
         ]
 
     def _find_pdf_url_for_date(self, html: str, date: datetime) -> Optional[str]:
@@ -211,15 +213,18 @@ class LONABScraper:
         try:
             soup     = BeautifulSoup(html, 'html.parser')
             patterns = self._build_date_patterns(date)
+            text_patterns = patterns + [date.strftime('%d/%m/%Y')]
 
             # Collecter tous les liens PDF de la page
             all_pdf_links = []
+            pdf_tags = []
             for tag in soup.find_all(['a', 'iframe', 'embed', 'object']):
                 href = tag.get('href') or tag.get('src') or tag.get('data') or ''
                 if '.pdf' not in href.lower():
                     continue
                 full_url = urljoin(self.BASE_SITE, href)
                 all_pdf_links.append(full_url)
+                pdf_tags.append((full_url, tag.get_text(" ", strip=True)))
 
             logger.info(f"🔍 {len(all_pdf_links)} lien(s) PDF trouvé(s) sur la page LONAB")
 
@@ -227,13 +232,25 @@ class LONABScraper:
             for url in all_pdf_links:
                 logger.info(f"   Disponible : {url}")
 
-            # Chercher correspondance EXACTE sur la date (tous patterns)
+            # Chercher correspondance EXACTE sur l'URL (tous patterns)
             for url in all_pdf_links:
                 for pattern in patterns:
                     if pattern in url:
                         logger.info(
                             f"✅ PDF exact pour {date.strftime('%d/%m/%Y')} "
                             f"(pattern '{pattern}') : {url}"
+                        )
+                        return url
+
+            # Chercher correspondance EXACTE sur le texte du lien PDF
+            for url, link_text in pdf_tags:
+                if not link_text:
+                    continue
+                for pattern in text_patterns:
+                    if pattern in link_text:
+                        logger.info(
+                            f"✅ PDF exact pour {date.strftime('%d/%m/%Y')} "
+                            f"(texte '{pattern}') : {url}"
                         )
                         return url
 
@@ -266,7 +283,10 @@ class LONABScraper:
                 )
 
                 if resp.status_code != 200:
-                    logger.debug(f"HTTP {resp.status_code} pour {url}")
+                    logger.warning(f"HTTP {resp.status_code} pour {url} (tentative {attempt}/{self.retry_attempts})")
+                    if resp.status_code in (429, 500, 502, 503, 504) and attempt < self.retry_attempts:
+                        time.sleep(self.retry_delay)
+                        continue
                     return None
 
                 content = resp.content
@@ -292,7 +312,10 @@ class LONABScraper:
                     time.sleep(self.retry_delay)
 
             except requests.exceptions.RequestException as e:
-                log_error(f"Erreur téléchargement PDF : {e}")
+                log_warning(f"Erreur téléchargement PDF (tentative {attempt}/{self.retry_attempts}) : {e}")
+                if attempt < self.retry_attempts:
+                    time.sleep(self.retry_delay)
+                    continue
                 return None
 
         return None
